@@ -197,7 +197,8 @@ export class Market {
     const documents = new Map<string, Promise<Packument>>()
     const packument = (name: string) => {
       let document = documents.get(name)
-      if (!document) documents.set(name, document = this.registry.packument(name, true))
+      // For the version the catalog approved: a version already chosen
+      if (!document) documents.set(name, document = this.registry.packument(name, true, undefined, 'install'))
       return document
     }
     await Promise.all(installed.map(async (pkg) => {
@@ -392,7 +393,7 @@ export class Market {
   private async catalogVersion(entry: CatalogEntry, document?: Packument): Promise<PackageVersion> {
     // A mirror may not have the version the catalog just pinned yet: then ask the next registry
     const pinned = (document: Packument) => Object.hasOwn(document.versions ?? {}, entry.version)
-    if (!document || !pinned(document)) document = await this.registry.packument(entry.name, true, pinned)
+    if (!document || !pinned(document)) document = await this.registry.packument(entry.name, true, pinned, 'install')
     const version = pinned(document) ? document.versions[entry.version] : undefined
     if (!version) throw new MarketError(`${entry.name}: catalog version ${entry.version} is unavailable from the npm registry`, 404)
     if (document.name !== entry.name || version.name !== entry.name || version.version !== entry.version) {
@@ -421,7 +422,7 @@ export class Market {
   private async planPlugins(
     main: PlannedPlugin,
     catalog?: CatalogSnapshot,
-    packument = (name: string) => this.registry.packument(name, true),
+    packument = (name: string) => this.registry.packument(name, true, undefined, 'install'),
     requestedVersion?: (name: string, ranges: string[]) => Promise<PackageVersion>,
   ): Promise<PlannedPlugin[]> {
     const installed = new Map(this.installedPackages().map(pkg => [pkg.name, pkg]))

@@ -229,7 +229,7 @@ export class CoreUpdater {
       if (this.blocked) throw new CoreUpdateError(this.blocked, 409)
       if (!newer(version, this.current)) throw new CoreUpdateError(`${version} 不比正在运行的 ${this.current} 新`, 409)
       // A mirror may not have a version just published yet: the next registry is asked then
-      const document = await this.options.registry().packument(CORE_PACKAGE, false, doc => Object.hasOwn(doc.versions ?? {}, version))
+      const document = await this.options.registry().packument(CORE_PACKAGE, false, doc => Object.hasOwn(doc.versions ?? {}, version), 'install')
       const release = Object.hasOwn(document.versions ?? {}, version) ? document.versions[version] : undefined
       if (!release) throw new CoreUpdateError(`npm 上没有 ${CORE_PACKAGE}@${version}`, 404)
       if (release.name !== CORE_PACKAGE || release.version !== version) throw new CoreUpdateError('npm 返回的包与请求的版本不符', 502)

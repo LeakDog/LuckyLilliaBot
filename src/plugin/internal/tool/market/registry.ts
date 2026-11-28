@@ -33,6 +33,15 @@ export interface Packument {
   versions: Record<string, PackageVersion>
 }
 
+/**
+ * What a document is fetched for, which decides the registries' order:
+ * - `latest`: which versions there are, e.g. whether an update is out. The main registry (npm itself) first; when
+ *   it cannot answer, the mirror with the newest `latest`, since a mirror may not have synced yet
+ * - `install`: a version already chosen, or one to install: the mirrors first (faster where npm is slow), the
+ *   main registry last
+ */
+export type Lookup = 'latest' | 'install'
+
 /** What the installer needs of a registry; tests give it one in memory */
 export interface RegistryClient {
   /**
@@ -40,7 +49,7 @@ export interface RegistryClient {
    * `need`: what the document must contain, e.g. a version just published: with several registries, one that
    * lacks it (a mirror not synced yet) is passed over for the next.
    */
-  packument(name: string, full?: boolean, need?: (document: Packument) => boolean): Promise<Packument>
+  packument(name: string, full?: boolean, need?: (document: Packument) => boolean, lookup?: Lookup): Promise<Packument>
   /** Checked against `dist.integrity` / `dist.shasum` */
   tarball(version: PackageVersion, maxBytes?: number, onProgress?: (loaded: number, total?: number) => void): Promise<Buffer>
 }
@@ -113,12 +122,14 @@ const RETRY_AFTER = 5 * 60_000
 const unreachable = (error: RegistryError) => error.status === undefined || error.status === 429 || error.status >= 500
 
 /**
- * Several registries in order of preference, e.g. a mirror and npm itself. Each request goes to the first that
- * answers with what is needed; one that cannot be reached is tried last for a while, so a dead mirror does not
- * cost a timeout on every request. Tarballs fall back to the same path on the other registries: their content
- * is still checked against the integrity of the document they came from, so a mirror cannot substitute it.
+ * The main registry (npm itself) and its mirrors. Which versions there are is asked of the main registry first:
+ * a mirror may lag behind it. What gets installed comes from the mirrors first: they are faster where npm is
+ * slow, and a version is the same file wherever it is. A registry that cannot be reached is tried last for a
+ * while, so a dead one does not cost a timeout on every request. Tarballs are checked against the integrity of
+ * the document they came from, so a mirror cannot substitute one.
  */
 export class Registries implements RegistryClient {
+  /** The main registry first, then the mirrors */
   readonly registries: readonly Registry[]
   private readonly down = new Map<Registry, number>()
 
@@ -128,17 +139,22 @@ export class Registries implements RegistryClient {
     this.registries = unique.map(url => new Registry(url, fetch))
   }
 
-  /** Configured order, with the ones that recently could not be reached moved to the end */
-  ordered(): Registry[] {
-    const now = Date.now()
-    const healthy = (registry: Registry) => !((this.down.get(registry) ?? 0) > now)
-    return [...this.registries.filter(healthy), ...this.registries.filter(registry => !healthy(registry))]
+  /** The order for a lookup, with the ones that recently could not be reached moved to the end */
+  ordered(lookup: Lookup = 'latest'): Registry[] {
+    const [main, ...mirrors] = this.registries
+    const preferred = lookup === 'install' ? [...mirrors, main] : [main, ...mirrors]
+    return [...preferred.filter(registry => this.healthy(registry)), ...preferred.filter(registry => !this.healthy(registry))]
   }
 
-  async packument(name: string, full = false, need?: (document: Packument) => boolean): Promise<Packument> {
+  private healthy(registry: Registry): boolean {
+    return !((this.down.get(registry) ?? 0) > Date.now())
+  }
+
+  async packument(name: string, full = false, need?: (document: Packument) => boolean, lookup: Lookup = 'latest'): Promise<Packument> {
+    if (lookup === 'latest' && !need) return this.newest(name, full)
     const errors: RegistryError[] = []
     let incomplete: Packument | undefined
-    for (const registry of this.ordered()) {
+    for (const registry of this.ordered(lookup)) {
       try {
         const document = await registry.packument(name, full)
         this.down.delete(registry)
@@ -150,6 +166,38 @@ export class Registries implements RegistryClient {
     }
     // Nobody has what is needed: the first document lets the caller say what exactly is missing
     if (incomplete) return incomplete
+    throw combine(errors)
+  }
+
+  /**
+   * The main registry's document; when it cannot answer, the one with the newest `latest` of the mirrors, which are
+   * asked together. Registries that recently could not be reached are only asked when the others cannot answer.
+   */
+  private async newest(name: string, full: boolean): Promise<Packument> {
+    const [main, ...mirrors] = this.registries
+    const errors: RegistryError[] = []
+    const ask = async (registry: Registry) => {
+      try {
+        const document = await registry.packument(name, full)
+        this.down.delete(registry)
+        return document
+      } catch (e) {
+        errors.push(this.failed(registry, e))
+      }
+    }
+    const mainUp = this.healthy(main)
+    if (mainUp) {
+      const document = await ask(main)
+      if (document) return document
+    }
+    const later = [...mirrors.filter(registry => !this.healthy(registry)), ...mainUp ? [] : [main]]
+    for (const group of [mirrors.filter(registry => this.healthy(registry)), later]) {
+      let best: Packument | undefined
+      for (const document of await Promise.all(group.map(ask))) {
+        if (document && (!best || newerLatest(document, best))) best = document
+      }
+      if (best) return best
+    }
     throw combine(errors)
   }
 
@@ -166,15 +214,19 @@ export class Registries implements RegistryClient {
     throw combine(errors)
   }
 
-  /** The URL the document gave first, then the same path on each registry */
+  /**
+   * The same path on each registry, the mirrors first. A URL on another host (a CDN the document names) is tried
+   * first, as that is where the file is
+   */
   private tarballSources(version: PackageVersion): [string, Registry][] {
     const original = version.dist.tarball
     const owner = this.registries.find(registry => original.startsWith(registry.url + '/'))
     const path = owner
       ? original.slice(owner.url.length)
       : `/${version.name}/-/${version.name.split('/').pop()}-${version.version}.tgz`
-    const sources = new Map<string, Registry>([[original, owner ?? this.ordered()[0]]])
-    for (const registry of this.ordered()) if (!sources.has(registry.url + path)) sources.set(registry.url + path, registry)
+    const order = this.ordered('install')
+    const sources = new Map<string, Registry>(owner ? [] : [[original, order[0]]])
+    for (const registry of order) if (!sources.has(registry.url + path)) sources.set(registry.url + path, registry)
     return [...sources]
   }
 
@@ -182,6 +234,19 @@ export class Registries implements RegistryClient {
     const error = e instanceof RegistryError ? e : new RegistryError(e instanceof Error ? e.message : String(e))
     if (unreachable(error)) this.down.set(registry, Date.now() + RETRY_AFTER)
     return error
+  }
+}
+
+/** Whether a's `latest` is newer than b's; an invalid one never is */
+function newerLatest(a: Packument, b: Packument): boolean {
+  const left = a['dist-tags']?.latest
+  const right = b['dist-tags']?.latest
+  if (typeof left !== 'string') return false
+  if (typeof right !== 'string') return true
+  try {
+    return compareVersions(left, right) > 0
+  } catch {
+    return false
   }
 }
 

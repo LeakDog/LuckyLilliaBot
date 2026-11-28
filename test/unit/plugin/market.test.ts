@@ -1382,7 +1382,7 @@ describe('the market', () => {
     expect(versionAt('node_modules', 'b', 'node_modules', 'c')).toBe('2.0.0')
   })
 
-  it('takes a catalog version a lagging mirror has not synced yet from the next registry', async () => {
+  it('takes a catalog version a lagging mirror has not synced yet from the main registry', async () => {
     const lagging = await startRegistry()
     try {
       // The mirror already lists 2.0.0 in its catalog copy but only has 1.0.0 of the package itself
@@ -1391,7 +1391,8 @@ describe('the market', () => {
       registry.publish(PLUGIN, '2.0.0', {
         plugin: true, dependencies: { a: '^1.0.0', b: '^1.0.0' }, files: { 'index.js': pluginCode('v2') },
       })
-      market = new Market(ctx, new Registries([lagging.url, registry.url]), pluginRoot)
+      // npm is the main registry, the mirror is asked first for what gets installed
+      market = new Market(ctx, new Registries([registry.url, lagging.url]), pluginRoot)
       expect(await market.install(PLUGIN)).toMatchObject({ name: PLUGIN, version: '2.0.0' })
       expect(versionAt()).toBe('2.0.0')
       // Dependencies the mirror does not have at all came from npm too

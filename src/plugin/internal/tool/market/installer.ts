@@ -195,7 +195,7 @@ export class Installer {
     const packument = (name: string) => {
       let document = documents.get(name)
       if (!document) {
-        document = this.registry.packument(name)
+        document = this.registry.packument(name, false, undefined, 'install')
         document.catch(() => {})
         documents.set(name, document)
       }
@@ -232,7 +232,7 @@ export class Installer {
         const version = await packument(spec.name)
           // A mirror behind on this package: the registries after it may have a version that fits
           .then(document => pickVersion(document, spec.range)
-            ?? this.registry.packument(spec.name, false, document => !!pickVersion(document, spec.range))
+            ?? this.registry.packument(spec.name, false, document => !!pickVersion(document, spec.range), 'install')
               .then(document => pickVersion(document, spec.range)))
           .catch((e) => {
             if (dep.optional) return undefined
