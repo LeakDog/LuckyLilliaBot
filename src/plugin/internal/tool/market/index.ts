@@ -18,6 +18,7 @@ import { isExactVersion, isPackageName, pickVersion, PackageVersion, type Packag
 import { MarketSchema, registriesOf, type MarketSettings } from './settings'
 import { withLocalUpload } from './upload'
 import { matchesOrigin, type PluginOrigin } from './origin'
+import { canFallbackToGitHub, GitHubPackages } from './github'
 
 export interface InstalledPackage {
   name: string
@@ -103,7 +104,7 @@ export class Market {
   private progressTimer?: ReturnType<typeof setTimeout>
 
   /** `root`: the plugin directory it installs into, as a real path */
-  constructor(private readonly ctx: Context, readonly registry: RegistryClient, root: string, readonly catalog = new Catalog(registry)) {
+  constructor(private readonly ctx: Context, readonly registry: RegistryClient, root: string, readonly catalog = new Catalog(registry), private readonly github = new GitHubPackages()) {
     this.installer = new Installer(registry, root, new Set(SHARED_SPECIFIERS))
   }
 
@@ -211,16 +212,19 @@ export class Market {
           return
         }
         info.latest = entry.version
-        const document = await packument(pkg.name)
-        const deprecated = document.versions[pkg.version]?.deprecated
+        // Do not download a native bundle just to rediscover an already installed GitHub version.
+        if (entry.github && !newer(entry.version, pkg.version)) return
+        const document = packument(pkg.name)
+        const source = await this.catalogSource(entry, document, true)
+        const deprecated = await document.then(value => value.versions[pkg.version]?.deprecated, () => undefined)
         if (deprecated) info.deprecated = deprecated
-        const approved = await this.catalogVersion(entry, document)
+        const approved = source.manifest
         const problem = this.builtin(pkg.name) && !newer(entry.version, pkg.version) ? undefined : this.incompatibility(approved)
         if (problem) info.blocked = problem
         else {
-          const main = this.planned({ manifest: approved }, pkg.name)
+          const main = this.planned(source, pkg.name)
           if (newer(entry.version, pkg.version)) {
-            await this.planPlugins(main, catalog, packument)
+            await this.planPlugins(main, catalog, packument, undefined, true)
             info.update = entry.version
           }
         }
@@ -294,14 +298,15 @@ export class Market {
     if (version !== undefined && version !== entry.version) {
       throw new MarketError(`${name}@${version} is not the catalog version ${entry.version}; refresh the plugin market`, 409)
     }
-    const chosen = await this.catalogVersion(entry)
+    const source = await this.catalogSource(entry)
+    const chosen = source.manifest
     const builtin = this.builtin(name)
     if (builtin && !newer(chosen.version, builtin.version)) {
       throw new MarketError(`${name}@${chosen.version} is not newer than installed version ${builtin.version}`, 409)
     }
     const problem = this.incompatibility(chosen)
     if (problem) throw new MarketError(`${name}@${entry.version} cannot run on this bot: ${problem}`, 409)
-    const plan = await this.planPlugins(this.planned({ manifest: chosen }, name), catalog)
+    const plan = await this.planPlugins(this.planned(source, name), catalog)
     return this.installPlan(plan, onProgress)
   }
 
@@ -390,16 +395,26 @@ export class Market {
     return entry
   }
 
-  private async catalogVersion(entry: CatalogEntry, document?: Packument): Promise<PackageVersion> {
+  private async catalogSource(entry: CatalogEntry, initial?: Packument | Promise<Packument>, metadataOnly = false): Promise<PackageSource> {
     // A mirror may not have the version the catalog just pinned yet: then ask the next registry
     const pinned = (document: Packument) => Object.hasOwn(document.versions ?? {}, entry.version)
-    if (!document || !pinned(document)) document = await this.registry.packument(entry.name, true, pinned, 'install')
+    let document: Packument | undefined
+    try {
+      document = await initial
+      if (!document || !pinned(document)) document = await this.registry.packument(entry.name, true, pinned, 'install')
+    } catch (error) {
+      if (!entry.github || !canFallbackToGitHub(error)) throw error
+      return this.github.resolve(entry, this.registry, undefined, metadataOnly)
+    }
     const version = pinned(document) ? document.versions[entry.version] : undefined
-    if (!version) throw new MarketError(`${entry.name}: catalog version ${entry.version} is unavailable from the npm registry`, 404)
+    if (!version) {
+      if (entry.github) return this.github.resolve(entry, this.registry, undefined, metadataOnly)
+      throw new MarketError(`${entry.name}: catalog version ${entry.version} is unavailable from the npm registry`, 404)
+    }
     if (document.name !== entry.name || version.name !== entry.name || version.version !== entry.version) {
       throw new MarketError(`the registry returned a different package or version for ${entry.name}@${entry.version}`)
     }
-    return version
+    return entry.github ? this.github.resolve(entry, this.registry, version, metadataOnly) : { manifest: version }
   }
 
   private planned(source: PackageSource, name: string): PlannedPlugin {
@@ -424,6 +439,7 @@ export class Market {
     catalog?: CatalogSnapshot,
     packument = (name: string) => this.registry.packument(name, true, undefined, 'install'),
     requestedVersion?: (name: string, ranges: string[]) => Promise<PackageVersion>,
+    metadataOnly = false,
   ): Promise<PlannedPlugin[]> {
     const installed = new Map(this.installedPackages().map(pkg => [pkg.name, pkg]))
     const installedRequirements = new Map<string, PluginRequirement[]>()
@@ -475,13 +491,14 @@ export class Market {
         conflict = `${parent} needs ${name}@${ranges.join(' and ')}, but the market catalog only lists ${entry.version}`
         return
       }
-      const candidate = await this.catalogVersion(entry, await packument(name))
+      const source = await this.catalogSource(entry, packument(name), metadataOnly)
+      const candidate = source.manifest
       const problem = this.incompatibility(candidate)
       if (problem) {
         conflict = `${parent} needs ${name}, but its catalog version cannot run on this bot: ${problem}`
         return
       }
-      const item = this.planned({ manifest: candidate }, name)
+      const item = this.planned(source, name)
       return resolve([...rest, ...requirementsOf(item)], new Map(selected).set(name, item))
     }
     const selected = await resolve(requirementsOf(main), new Map([[main.name, main]]))
@@ -619,7 +636,8 @@ export function apply(ctx: Context, config: MarketSettings) {
     // created by the first install
   }
   const registry = new Registries(registriesOf(config), (url, init) => ctx.http.fetch(url, init))
-  const market = new Market(ctx, registry, root, new Catalog(registry, config.catalog))
+  const market = new Market(ctx, registry, root, new Catalog(registry, config.catalog),
+    new GitHubPackages(config.githubMirrors, (url, init) => ctx.http.fetch(url, init)))
   market.cleanup().catch(e => ctx.logger('market').warn(e))
   ctx.inject(['webuiServer'], (ctx) => {
     ctx.webuiServer.route('/api/market', new Hono().route('/api/market', createMarketRoutes(ctx, market)))
