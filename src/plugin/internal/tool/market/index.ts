@@ -38,7 +38,7 @@ export interface InstalledPackage {
 export interface UpdateInfo {
   /** The exact version currently listed in the catalog. */
   latest?: string
-  /** The catalog version, only when compatible and newer than the installed one. */
+  /** A newer catalog version; GitHub package compatibility is checked when installation is requested. */
   update?: string
   /** Why the catalog entry cannot be used for an update. */
   blocked?: string
@@ -79,6 +79,9 @@ export class MarketError extends Error {
     super(message)
   }
 }
+
+/** An update hint must not download a GitHub archive just to inspect its dependency manifest. */
+class DeferredGitHubUpdateCheck extends Error {}
 
 const PAGE_SIZE = 20
 
@@ -212,10 +215,14 @@ export class Market {
           return
         }
         info.latest = entry.version
-        // Do not download a native bundle just to rediscover an already installed GitHub version.
-        if (entry.github && !newer(entry.version, pkg.version)) return
+        // The reviewed catalog already pins the available version. Resolve and validate its actual package
+        // only when the user installs it; checking for updates must never download a native bundle.
+        if (entry.github) {
+          if (newer(entry.version, pkg.version)) info.update = entry.version
+          return
+        }
         const document = packument(pkg.name)
-        const source = await this.catalogSource(entry, document, true)
+        const source = await this.catalogSource(entry, document)
         const deprecated = await document.then(value => value.versions[pkg.version]?.deprecated, () => undefined)
         if (deprecated) info.deprecated = deprecated
         const approved = source.manifest
@@ -229,7 +236,8 @@ export class Market {
           }
         }
       } catch (e) {
-        if (e instanceof MarketError || e instanceof RegistryError && e.status === 404) info.blocked = e.message
+        if (e instanceof DeferredGitHubUpdateCheck && info.latest && newer(info.latest, pkg.version)) info.update = info.latest
+        else if (e instanceof MarketError || e instanceof RegistryError && e.status === 404) info.blocked = e.message
         else info.error = (e as Error).message
       }
     }))
@@ -395,7 +403,7 @@ export class Market {
     return entry
   }
 
-  private async catalogSource(entry: CatalogEntry, initial?: Packument | Promise<Packument>, metadataOnly = false): Promise<PackageSource> {
+  private async catalogSource(entry: CatalogEntry, initial?: Packument | Promise<Packument>): Promise<PackageSource> {
     // A mirror may not have the version the catalog just pinned yet: then ask the next registry
     const pinned = (document: Packument) => Object.hasOwn(document.versions ?? {}, entry.version)
     let document: Packument | undefined
@@ -404,17 +412,17 @@ export class Market {
       if (!document || !pinned(document)) document = await this.registry.packument(entry.name, true, pinned, 'install')
     } catch (error) {
       if (!entry.github || !canFallbackToGitHub(error)) throw error
-      return this.github.resolve(entry, this.registry, undefined, metadataOnly)
+      return this.github.resolve(entry, this.registry)
     }
     const version = pinned(document) ? document.versions[entry.version] : undefined
     if (!version) {
-      if (entry.github) return this.github.resolve(entry, this.registry, undefined, metadataOnly)
+      if (entry.github) return this.github.resolve(entry, this.registry)
       throw new MarketError(`${entry.name}: catalog version ${entry.version} is unavailable from the npm registry`, 404)
     }
     if (document.name !== entry.name || version.name !== entry.name || version.version !== entry.version) {
       throw new MarketError(`the registry returned a different package or version for ${entry.name}@${entry.version}`)
     }
-    return entry.github ? this.github.resolve(entry, this.registry, version, metadataOnly) : { manifest: version }
+    return entry.github ? this.github.resolve(entry, this.registry, version) : { manifest: version }
   }
 
   private planned(source: PackageSource, name: string): PlannedPlugin {
@@ -439,7 +447,7 @@ export class Market {
     catalog?: CatalogSnapshot,
     packument = (name: string) => this.registry.packument(name, true, undefined, 'install'),
     requestedVersion?: (name: string, ranges: string[]) => Promise<PackageVersion>,
-    metadataOnly = false,
+    checkingUpdates = false,
   ): Promise<PlannedPlugin[]> {
     const installed = new Map(this.installedPackages().map(pkg => [pkg.name, pkg]))
     const installedRequirements = new Map<string, PluginRequirement[]>()
@@ -491,7 +499,10 @@ export class Market {
         conflict = `${parent} needs ${name}@${ranges.join(' and ')}, but the market catalog only lists ${entry.version}`
         return
       }
-      const source = await this.catalogSource(entry, packument(name), metadataOnly)
+      // A dependency can also use GitHub. Defer full compatibility checks to installation instead of
+      // letting an ordinary npm plugin's update check trigger a dependency archive download.
+      if (checkingUpdates && entry.github) throw new DeferredGitHubUpdateCheck()
+      const source = await this.catalogSource(entry, packument(name))
       const candidate = source.manifest
       const problem = this.incompatibility(candidate)
       if (problem) {

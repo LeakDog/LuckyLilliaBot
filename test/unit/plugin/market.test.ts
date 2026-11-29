@@ -715,11 +715,14 @@ describe('the market', () => {
     expect(next).toHaveBeenCalledTimes(1)
   })
 
-  it('checks and installs GitHub updates while npm metadata is unavailable, without downloading again at the same version', async () => {
+  it('checks GitHub updates from the catalog without downloading a plugin archive or fetching its npm metadata', async () => {
     await market.install(PLUGIN)
     const download = useGitHub(githubPackage())
     registry.failPackage(PLUGIN, 404)
+    const npmRequests = requestsFor(PLUGIN).length
     expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    expect(download).not.toHaveBeenCalled()
+    expect(requestsFor(PLUGIN)).toHaveLength(npmRequests)
     const checks = download.mock.calls.length
     const later = Date.now() + 120_000
     const clock = vi.spyOn(Date, 'now').mockReturnValue(later)
@@ -728,10 +731,32 @@ describe('the market', () => {
       expect(download).toHaveBeenCalledTimes(checks)
     } finally { clock.mockRestore() }
     await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
     expect(installedVersion(PLUGIN)).toBe('2.0.0')
     const calls = download.mock.calls.length
     expect((await market.updates())[PLUGIN]).toEqual({ latest: '2.0.0' })
     expect(download).toHaveBeenCalledTimes(calls)
+  })
+
+  it('defers GitHub dependency downloads until an npm plugin update is installed', async () => {
+    await market.install(PLUGIN)
+    const dependency = 'luckylillia-plugin-gh-dependency'
+    const download = useGitHub(githubPackage(dependency), '2.0.0', dependency)
+    registry.publish(PLUGIN, '2.0.0', { plugin: true, llbot: { dependencies: { [dependency]: '^2.0.0' } }, files: { 'index.js': 'export function apply() {}' } })
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    expect(download).not.toHaveBeenCalled()
+    expect(requestsFor(dependency)).toEqual([])
+    await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(installedVersion(dependency)).toBe('2.0.0')
+  })
+
+  it('still validates a GitHub update before replacing files when only its catalog version was checked', async () => {
+    await market.install(PLUGIN)
+    useGitHub(githubPackage(PLUGIN, '2.0.0', { peerDependencies: { '@luckylillia-dev/plugin-sdk': '^999.0.0' } }))
+    expect((await market.updates())[PLUGIN]).toMatchObject({ update: '2.0.0' })
+    await expect(market.update(PLUGIN, '2.0.0', '1.0.0')).rejects.toMatchObject({ status: 409 })
+    expect(installedVersion(PLUGIN)).toBe('1.0.0')
   })
 
   it('rejects GitHub hash and identity mismatches without replacing the installed plugin', async () => {

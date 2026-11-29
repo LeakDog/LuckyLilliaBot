@@ -14,7 +14,6 @@ export const canFallbackToGitHub = (error: unknown) => error instanceof Registry
 /** Resolve the actual archive before dependency planning, even when npm metadata exists but its file is unavailable. */
 export class GitHubPackages {
   private pending = new Map<string, Promise<PackageSource>>()
-  private manifests = new Map<string, PackageVersion>()
   private cache?: { key: string; expires: number; source: PackageSource }
   private downloader: Registry
   private mirrors: string[]
@@ -33,18 +32,12 @@ export class GitHubPackages {
     })
   }
 
-  resolve(entry: CatalogEntry, registry: RegistryClient, npm?: PackageVersion, metadataOnly = false): Promise<PackageSource> {
+  resolve(entry: CatalogEntry, registry: RegistryClient, npm?: PackageVersion): Promise<PackageSource> {
     const key = JSON.stringify([entry.name, entry.version, entry.repository, entry.github, npm?.dist])
-    const manifest = this.manifests.get(key)
-    if (metadataOnly && manifest) return Promise.resolve({ manifest })
     if (this.cache?.key === key && this.cache.expires > Date.now()) return Promise.resolve(this.cache.source)
     const pending = this.pending.get(key)
     if (pending) return pending
     const result = this.read(entry, registry, npm).then(source => {
-      if (source.directory === undefined) {
-        if (this.manifests.size >= 64) this.manifests.delete(this.manifests.keys().next().value!)
-        this.manifests.set(key, source.manifest)
-      }
       // Keep only one small archive; large native bundles are held only by the active operation.
       if (source.directory === undefined && source.tarball && source.tarball.length <= 32 * 1024 * 1024) {
         this.cache = { key, expires: Date.now() + 60_000, source }
