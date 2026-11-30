@@ -71,6 +71,15 @@
     z-index: 1;
   }
 
+  /* The page scrolls (wheel, touch, keys) without a scrollbar of its own; areas inside it keep theirs */
+  html {
+    scrollbar-width: none;
+  }
+
+  html::-webkit-scrollbar {
+    display: none;
+  }
+
   /* Overlay scrollbars, the way macOS draws them: no track, thumb only. */
   ::-webkit-scrollbar {
     width: 10px;

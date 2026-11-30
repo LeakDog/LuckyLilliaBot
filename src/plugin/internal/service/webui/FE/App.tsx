@@ -287,7 +287,7 @@ function App() {
       <>
         <AnimatedBackground />
 
-        <div className="relative h-screen overflow-auto z-10">
+        <div className="relative h-screen overflow-auto scrollbar-none z-10">
           <div className="sticky top-0 z-30">
             <CoreUpdateBar />
           </div>
