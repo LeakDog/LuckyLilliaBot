@@ -545,3 +545,10 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+@layer utilities {
+  /* Tailwind's scrollbar-none sets scrollbar-width; WebKit before it read that (Safari < 18.2) needs this too */
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+}

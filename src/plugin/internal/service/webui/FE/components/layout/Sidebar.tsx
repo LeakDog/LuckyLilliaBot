@@ -104,7 +104,7 @@ const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Navigation. One highlight pill slides between items instead of each
             item painting its own, so a tab change reads as the highlight moving. */}
-        <nav ref={navRef} className='relative flex-1 flex flex-col gap-1 px-3 py-2 overflow-y-auto'>
+        <nav ref={navRef} className='relative flex-1 flex flex-col gap-1 px-3 py-2 overflow-y-auto scrollbar-none'>
           {indicator && (
             <span
               aria-hidden='true'
