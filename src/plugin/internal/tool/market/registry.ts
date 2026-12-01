@@ -45,8 +45,6 @@ export type Lookup = 'latest' | 'install'
 
 /** What the installer needs of a registry; tests give it one in memory */
 export interface RegistryClient {
-  /** An explicit package source, preserving the host's HTTP/proxy transport. */
-  withRegistry?(url: string): RegistryClient
   /**
    * `full`: the whole package.json of each version (custom fields like `llbot`), instead of what installs need.
    * `need`: what the document must contain, e.g. a version just published: with several registries, one that
@@ -80,8 +78,6 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 export class Registry implements RegistryClient {
   /** `fetch`: the market passes `ctx.http`'s, so that the builtin proxy applies */
   constructor(readonly url: string, private readonly fetch: Fetch = (url, init) => globalThis.fetch(url, init)) {}
-
-  withRegistry(url: string): RegistryClient { return new Registry(url, this.fetch) }
 
   packument(name: string, full = false): Promise<Packument> {
     return this.json<Packument>(`${base(this.url)}/${name.replace('/', '%2f')}`, full ? 'application/json' : ABBREVIATED, `package ${name}`)
@@ -147,8 +143,6 @@ export class Registries implements RegistryClient {
     if (!unique.length) throw new Error('at least one npm registry is needed')
     this.registries = unique.map(url => new Registry(url, fetch))
   }
-
-  withRegistry(url: string): RegistryClient { return this.registries[0].withRegistry(url) }
 
   /** The order for a lookup, with the ones that recently could not be reached moved to the end */
   ordered(lookup: Lookup = 'latest'): Registry[] {
