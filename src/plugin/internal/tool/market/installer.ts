@@ -10,6 +10,7 @@ import { recordPackageSwap, recoverPackageSwap } from '../../../host/shared-pack
 import { matches, PackageVersion, Packument, parseSpec, pickVersion, RegistryClient, type PackageManifest } from './registry'
 import { extractPackage } from './tar'
 import type { LocalPackage } from './archive'
+import { nativePackages } from './native-packages'
 
 const gunzipAsync = promisify(gunzip)
 
@@ -43,6 +44,7 @@ export interface InstallResult {
 }
 
 interface Node {
+  registry?: RegistryClient
   /** The directory under node_modules: an alias's own name, not the package's */
   alias: string
   source: PackageSource
@@ -118,7 +120,7 @@ export class Installer {
           if (totalNodes > 1) emitDownload(`下载并解压依赖 ${completed}/${totalNodes}`)
           return
         }
-        const tarball = node.source.tarball ?? await this.registry.tarball(node.source.manifest, undefined, (loaded, total) => {
+        const tarball = node.source.tarball ?? await (node.registry ?? this.registry).tarball(node.source.manifest, undefined, (loaded, total) => {
           if (totalNodes === 1) {
             if (total && total > 0) {
               const ratio = Math.min(1, loaded / total)
@@ -192,12 +194,23 @@ export class Installer {
     // Each document once per install, asked for as soon as a package needing it is placed: the walk then rarely
     // waits on the network one document at a time
     const documents = new Map<string, Promise<Packument>>()
-    const packument = (name: string) => {
-      let document = documents.get(name)
+    const sources = new Map<string, RegistryClient>()
+    const registryFor = (url?: string) => {
+      if (!url) return this.registry
+      let client = sources.get(url)
+      if (!client) {
+        if (!this.registry.withRegistry) throw new Error('Installer does not support explicit native package registries')
+        sources.set(url, client = this.registry.withRegistry(url))
+      }
+      return client
+    }
+    const packument = (name: string, url?: string) => {
+      const key = `${url ?? ''}\n${name}`
+      let document = documents.get(key)
       if (!document) {
-        document = this.registry.packument(name, false, undefined, 'install')
+        document = registryFor(url).packument(name, false, undefined, 'install')
         document.catch(() => {})
-        documents.set(name, document)
+        documents.set(key, document)
       }
       return document
     }
@@ -205,7 +218,7 @@ export class Installer {
       for (const dep of dependenciesOf(manifest)) {
         if (this.shared.has(dep.alias)) continue
         try {
-          packument(parseSpec(dep.alias, dep.spec).name)
+          packument(parseSpec(dep.alias, dep.spec).name, dep.registry)
         } catch {
           // reported when its turn comes
         }
@@ -229,10 +242,11 @@ export class Installer {
         }
         const existing = lookup(node, dep.alias)
         if (existing && existing.source.manifest.name === spec.name && matches(existing.source.manifest.version, spec.range)) continue
-        const version = await packument(spec.name)
+        const registry = registryFor(dep.registry)
+        const version = await packument(spec.name, dep.registry)
           // A mirror behind on this package: the registries after it may have a version that fits
           .then(document => pickVersion(document, spec.range)
-            ?? this.registry.packument(spec.name, false, document => !!pickVersion(document, spec.range), 'install')
+            ?? registry.packument(spec.name, false, document => !!pickVersion(document, spec.range), 'install')
               .then(document => pickVersion(document, spec.range)))
           .catch((e) => {
             if (dep.optional) return undefined
@@ -246,7 +260,8 @@ export class Installer {
           if (!version) throw new Error(`${manifest.name} needs ${spec.name}@${spec.range}, which has no matching version`)
           throw new Error(`${manifest.name} needs ${spec.name}@${version.version}, which is not made for ${process.platform}-${process.arch}`)
         }
-        const child: Node = { alias: dep.alias, source: { manifest: version }, children: new Map() }
+        if (dep.registry && version.name !== spec.name) throw new Error(`Native package name mismatch: ${spec.name}`)
+        const child: Node = { alias: dep.alias, source: { manifest: version }, children: new Map(), registry }
         // Another version on the way up: only right under this node does this one come first
         const parent = existing ? node : root
         child.parent = parent
@@ -315,7 +330,8 @@ function busy(error: unknown, name: string): Error {
   return error as Error
 }
 
-function dependenciesOf(manifest: PackageManifest): { alias: string; spec: string; optional: boolean }[] {
+function dependenciesOf(manifest: PackageManifest): { alias: string; spec: string; optional: boolean; registry?: string }[] {
+  const native = nativePackages(manifest, process.platform, process.arch, process.platform === 'linux' ? libc() : undefined)
   // Bundled ones come inside the tarball; `true` bundles them all
   const bundle = manifest.bundleDependencies ?? manifest.bundledDependencies
   const bundled = new Set(bundle === true
@@ -333,7 +349,9 @@ function dependenciesOf(manifest: PackageManifest): { alias: string; spec: strin
   for (const [alias, spec] of Object.entries(manifest.dependencies ?? {})) deps.set(alias, { alias, spec, optional: false })
   // npm lists an optional dependency in both; the optional entry wins
   for (const [alias, spec] of Object.entries(manifest.optionalDependencies ?? {})) deps.set(alias, { alias, spec, optional: true })
-  return [...deps.values()].filter(dep => !bundled.has(dep.alias) && !plugins.has(dep.alias))
+  return [...deps.values()].filter(dep => native?.names.has(dep.alias)
+    ? dep.alias === native.selected : !bundled.has(dep.alias) && !plugins.has(dep.alias))
+    .map(dep => dep.alias === native?.selected ? { ...dep, optional: false, registry: native.registry } : dep)
 }
 
 function lookup(node: Node, alias: string): Node | undefined {
