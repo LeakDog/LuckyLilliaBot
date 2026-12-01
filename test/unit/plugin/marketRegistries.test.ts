@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Registries, RegistryError, type PackageVersion, type Packument } from '@/plugin/internal/tool/market/registry'
-import { MarketSchema, marketSettings, registriesOf } from '@/plugin/internal/tool/market/settings'
+import { CNB_REGISTRY, DEFAULT_MIRRORS, MarketSchema, marketSettings, registriesOf } from '@/plugin/internal/tool/market/settings'
 
 const archive = Buffer.from('package contents')
 const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
@@ -195,9 +195,38 @@ describe('market mirror settings', () => {
     }
   })
   it('asks npm itself first and uses the Chinese mirrors, also for an old config with only a registry', () => {
-    const mirrors = ['https://registry.npmmirror.com', 'https://mirrors.huaweicloud.com/repository/npm', 'https://mirrors.cloud.tencent.com/npm']
+    const mirrors = ['https://registry.npmmirror.com', 'https://mirrors.huaweicloud.com/repository/npm', 'https://mirrors.cloud.tencent.com/npm', CNB_REGISTRY]
     expect(registriesOf(MarketSchema({}))).toEqual(['https://registry.npmjs.org', ...mirrors])
     expect(registriesOf(MarketSchema({ registry: 'https://registry.example' }))).toEqual(['https://registry.example', ...mirrors])
+  })
+
+  it('extends saved old default mirrors while preserving custom ordering and explicitly empty lists', () => {
+    const legacy = DEFAULT_MIRRORS.slice(0, -1).map(url => url + '/')
+    const old = { registry: 'https://registry.npmjs.org', mirrors: legacy, catalog: 'catalog' }
+    expect(registriesOf(MarketSchema(old))).toEqual([old.registry, ...DEFAULT_MIRRORS])
+    expect(marketSettings.normalize!(old).mirrors).toEqual(DEFAULT_MIRRORS)
+    const custom = { ...old, mirrors: [B, A] }
+    expect(registriesOf(MarketSchema(custom))).toEqual([old.registry, B, A])
+    expect(marketSettings.normalize!(custom).mirrors).toEqual([B, A])
+    expect(registriesOf(MarketSchema({ ...old, mirrors: [] }))).toEqual([old.registry])
+    expect(registriesOf(MarketSchema({ ...old, mirrors: [CNB_REGISTRY + '/', B] })))
+      .toEqual([old.registry, CNB_REGISTRY + '/', B])
+  })
+
+  it('finds a CNB-only platform dependency with defaults and with saved old defaults', async () => {
+    const name = '@luckylillia-dev/plugin-nt-protocol-win32-x64'
+    const url = `${CNB_REGISTRY}/${name.replace('/', '%2f')}`
+    for (const mirrors of [undefined, DEFAULT_MIRRORS.slice(0, -1)]) {
+      const config = MarketSchema({ mirrors })
+      const doc = document(name, CNB_REGISTRY, ['1.1.2'])
+      const tarball = doc.versions['1.1.2']
+      const { fetch, calls } = fake({ [url]: json(doc), [tarball.dist.tarball]: bytes(archive) })
+      const registries = new Registries(registriesOf(config), fetch)
+      const result = await registries.packument(name, false, undefined, 'install')
+      expect(result.versions['1.1.2'].name).toBe(name)
+      expect(await registries.tarball(result.versions['1.1.2'])).toEqual(archive)
+      expect(calls).toContain(url)
+    }
   })
 
   it('drops blank rows, repeats and the main registry from the mirrors', () => {

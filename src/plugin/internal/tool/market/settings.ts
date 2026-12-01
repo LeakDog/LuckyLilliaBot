@@ -11,14 +11,25 @@ export interface MarketSettings {
   githubMirrors?: string[]
 }
 
+export const CNB_REGISTRY = 'https://npm.cnb.cool/luckylillia/i/-/packages'
+const LEGACY_MIRRORS = [
+  'https://registry.npmmirror.com',
+  'https://mirrors.huaweicloud.com/repository/npm',
+  'https://mirrors.cloud.tencent.com/npm',
+]
+export const DEFAULT_MIRRORS = [...LEGACY_MIRRORS, CNB_REGISTRY]
+
+/** Some older configs saved the whole default list. Custom lists, including [], stay authoritative. */
+function currentMirrors(mirrors: string[]): string[] {
+  return mirrors.length === LEGACY_MIRRORS.length
+    && mirrors.every((url, index) => sameUrl(url, LEGACY_MIRRORS[index])) ? [...DEFAULT_MIRRORS] : mirrors
+}
+
 export const MarketSchema: Schema<MarketSettings> = Schema.object({
   registry: Schema.string().role('link').default('https://registry.npmjs.org')
     .description('主源：查插件目录、检查更新时先问它，一般用 npm 官方源 https://registry.npmjs.org。连不上时改问镜像源，用版本最新的那个'),
-  mirrors: Schema.array(Schema.string().role('link')).default([
-    'https://registry.npmmirror.com',
-    'https://mirrors.huaweicloud.com/repository/npm',
-    'https://mirrors.cloud.tencent.com/npm',
-  ]).description('镜像源：下载插件和依赖时按顺序先用它们，哪个有需要的版本就用哪个，都没有再用主源'),
+  mirrors: Schema.array(Schema.string().role('link')).default(DEFAULT_MIRRORS)
+    .description('下载候选源：包含 npm 镜像及 LuckyLillia CNB 制品库。安装插件和依赖时按顺序查找所需版本，都没有再用主源；自定义列表需保留 CNB 才能安装仅在 CNB 发布的包'),
   catalog: Schema.string().default(MARKET_PACKAGE)
     .description('提供插件列表和已审核版本的 npm 目录包，不清楚时保持默认即可'),
   githubMirrors: Schema.array(Schema.string().role('link')).default(DEFAULT_GITHUB_MIRRORS)
@@ -26,7 +37,7 @@ export const MarketSchema: Schema<MarketSettings> = Schema.object({
 })
 
 /** Every registry to use: the main one first, then the mirrors (Registries orders them per lookup) */
-export const registriesOf = (settings: MarketSettings): string[] => [settings.registry, ...(settings.mirrors ?? [])]
+export const registriesOf = (settings: MarketSettings): string[] => [settings.registry, ...currentMirrors(settings.mirrors ?? [])]
 
 const sameUrl = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
 
@@ -54,6 +65,7 @@ export const marketSettings: BuiltinConfig<MarketSettings> = {
         if (typeof mirror === 'string' && ((registry && sameUrl(mirror, registry)) || mirrors.some(other => sameUrl(other, mirror)))) continue
         mirrors.push(mirror as string)
       }
+      if (mirrors.every(mirror => typeof mirror === 'string')) mirrors = currentMirrors(mirrors)
     }
     const githubMirrors = Array.isArray(value.githubMirrors)
       ? [...new Set(value.githubMirrors.map(raw => typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') + '/' : raw).filter(raw => raw !== '/'))]
