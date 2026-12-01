@@ -284,11 +284,14 @@ class PluginService extends Service {
   private modules = new Map<string, LoadedModule>()
   // Never reset: a repeated ?v= would be served from the ESM cache.
   private epochs = new Map<string, number>()
+  private moduleEpochs = new Map<string, number>()
   private runtimes = new Map<string, Runtime>()
   private fiberIds = new WeakMap<Fiber, string>()
   private locks = new Map<string, Promise<unknown>>()
   private webuiVersions = new Map<string, number>()
-  private resolver: ResolverState = { shared: new Map(), roots: [] }
+  private resolver: ResolverState = {
+    shared: new Map(), roots: [], imports: new Map(), epoch: name => this.moduleEpochs.get(name) ?? 1,
+  }
   private resolverInstalled = false
   private sdkVersion?: string
   private builtins: Map<string, BuiltinPlugin>
@@ -573,6 +576,7 @@ class PluginService extends Service {
       await this.scan()
       if (!prepared || !this.entriesOf(change.name).some(rt => !this.isDisabled(rt))) return { status: 'unchanged', entries: entries() }
       await this.lock(change.name, () => this.reloadPackage(change.name))
+      await this.reloadImportConsumers(change.name)
       const failure = this.list().find(item => item.name === change.name && !item.disabled && (item.error || item.state === 'failed' || item.state === 'incompatible'))
       if (failure) throw new Error(failure.error ?? '插件启动失败')
       await this.reconcilePackageDependencies()
@@ -876,7 +880,9 @@ class PluginService extends Service {
       return { status: 'restart-required', reason: 'module.registerHooks is unavailable (Node < 22.15), changed submodules would not be re-imported' }
     }
     try {
-      return await this.lock(rt.entry.name, () => this.reloadPackage(rt.entry.name))
+      const result = await this.lock(rt.entry.name, () => this.reloadPackage(rt.entry.name))
+      await this.reloadImportConsumers(rt.entry.name)
+      return result
     } finally {
       await this.reconcilePackageDependencies()
     }
@@ -1134,6 +1140,9 @@ class PluginService extends Service {
       return old && shown(old) !== shown(pkg)
     })
     this.packages = next
+    this.resolver.plugins = new Map([...next.values()].map(pkg => [pkg.name, {
+      root: pathToFileURL(pkg.root + path.sep).href, dependencies: pkg.manifest.dependencies ?? {},
+    }]))
     this.resolver.roots = [...next.values(), ...this.builtinPackages.list().flatMap(item => {
       const pkg = this.builtinPackages.package(item.entryName)
       return pkg ? [pkg] : []
@@ -1173,6 +1182,8 @@ class PluginService extends Service {
     if (cached && !fresh) return cached
     const epoch = (this.epochs.get(pkg.name) ?? 0) + 1
     this.epochs.set(pkg.name, epoch)
+    const previousEpoch = this.moduleEpochs.get(pkg.name)
+    this.moduleEpochs.set(pkg.name, epoch)
     const loaded: LoadedModule = {}
     try {
       const exports = await import(`${pathToFileURL(pkg.main).href}?v=${epoch}`)
@@ -1183,6 +1194,8 @@ class PluginService extends Service {
       }
       loaded.plugin = plugin
     } catch (e) {
+      if (previousEpoch === undefined) this.moduleEpochs.delete(pkg.name)
+      else this.moduleEpochs.set(pkg.name, previousEpoch)
       loaded.error = errorText(e)
     }
     // A failed re-import must not evict the module the running fibers came from
@@ -1320,6 +1333,9 @@ class PluginService extends Service {
     const pkg = (await readPluginPackage(known.root)) ?? known
     pkg.location = known.location
     this.packages.set(name, pkg)
+    this.resolver.plugins?.set(name, {
+      root: pathToFileURL(pkg.root + path.sep).href, dependencies: pkg.manifest.dependencies ?? {},
+    })
     this.bumpWebui(name)
     const targets = this.entriesOf(name).filter(rt => !this.isDisabled(rt))
     if (this.incompatibility(pkg) || targets.some(rt => this.packageBlock(rt))) {
@@ -1350,6 +1366,30 @@ class PluginService extends Service {
     }
     await Promise.all(targets.map(rt => rt.fiber?.await().catch(() => {})))
     return { status: 'reloaded' }
+  }
+
+  /** Imports capture ES module instances. Refresh consumers after a provider reload, outside its lock. */
+  private async reloadImportConsumers(provider: string) {
+    const graph = this.resolver.imports ?? new Map<string, Set<string>>()
+    const affected = new Set([provider])
+    for (const name of affected) {
+      for (const [consumer, imports] of graph) if (imports.has(name)) affected.add(consumer)
+    }
+    const visited = new Set([provider])
+    const order: string[] = []
+    const visit = (name: string) => {
+      if (visited.has(name)) return
+      visited.add(name)
+      for (const dependency of graph.get(name) ?? []) if (affected.has(dependency)) visit(dependency)
+      order.push(name)
+    }
+    for (const name of affected) visit(name)
+    for (const consumer of order) {
+      if (!this.packages.has(consumer)) continue
+      if (this.entriesOf(consumer).some(rt => !this.isDisabled(rt))) {
+        await this.lock(consumer, () => this.reloadPackage(consumer))
+      } else this.modules.delete(consumer)
+    }
   }
 
   private onFiberStatus(fiber: Fiber) {
@@ -1593,6 +1633,7 @@ class PluginService extends Service {
     this.ctx.logger.info(`${pkg.name} changed, reloading`)
     try {
       await this.lock(pkg.name, () => this.reloadPackage(pkg.name))
+      await this.reloadImportConsumers(pkg.name)
     } finally {
       await this.reconcilePackageDependencies()
     }

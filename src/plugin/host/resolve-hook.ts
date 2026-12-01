@@ -20,6 +20,11 @@ export interface ResolverState {
   shared: Map<string, string>
   /** Plugin package directories as file URLs ending with a slash. */
   roots: string[]
+  /** Installed plugin packages, resolved through their own public exports. */
+  plugins?: Map<string, { root: string; dependencies: Readonly<Record<string, string>> }>
+  /** The provider's epoch, never the consumer's: shared helpers must share module state. */
+  epoch?: (name: string) => number
+  imports?: Map<string, Set<string>>
 }
 
 /** What plugins published before the move to @luckylillia-dev import, and the shared package it is now. */
@@ -63,8 +68,34 @@ export function resolvePluginSpecifier(
   if (internal) return { url: internal, shortCircuit: true }
   const pinned = state.shared.get(specifier)
   if (pinned) return { url: pinned, shortCircuit: true }
-  const result = nextResolve(specifier, context)
   const parent = context.parentURL
+  const ownerRoot = parent?.startsWith('file:') ? packageRootOf(state.roots, parent) : undefined
+  const owner = ownerRoot && [...state.plugins?.entries() ?? []].find(([, pkg]) => pkg.root === ownerRoot)
+  const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]
+  const provider = owner && Object.hasOwn(owner[1].dependencies, name) && state.plugins?.get(name)
+  if (provider) {
+    // Resolve as a self-reference so Node enforces exports (including conditions and private subpaths).
+    // No junction, duplicate installation, or fallback through the consumer's node_modules is involved.
+    const metadataUrl = new URL('package.json', provider.root)
+    const metadata = JSON.parse(readFileSync(metadataUrl, 'utf8')) as { name: string; main?: string; exports?: unknown }
+    const subpath = specifier.slice(name.length)
+    const target = metadata.exports !== undefined
+      ? metadata.name + subpath
+      : new URL(subpath ? '.' + subpath : metadata.main ?? 'index.js', provider.root).href
+    const result = nextResolve(target, { ...context, parentURL: metadataUrl.href })
+    if (state.imports) {
+      const imports = state.imports.get(owner[0]) ?? new Set<string>()
+      imports.add(name)
+      state.imports.set(owner[0], imports)
+    }
+    if (result.url.startsWith(provider.root) && !isCommonJS(result.url, moduleType)) {
+      const url = new URL(result.url)
+      url.searchParams.set('v', String(state.epoch?.(name) ?? 1))
+      return { ...result, url: url.href }
+    }
+    return result
+  }
+  const result = nextResolve(specifier, context)
   if (!parent?.startsWith('file:') || !result.url.startsWith('file:')) return result
   const epoch = new URL(parent).searchParams.get('v')
   if (!epoch) return result
