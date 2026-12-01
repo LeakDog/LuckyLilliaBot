@@ -4,6 +4,7 @@ import Portal from '../components/common/Portal'
 import SidebarSettings from '../components/config/SidebarSettings'
 import WebuiSettings from '../components/config/WebuiSettings'
 import { useThemeStore } from '../stores/themeStore'
+import { useLowResourceStore } from '../stores/lowResourceStore'
 import { tokenCookieName } from '../utils/api'
 import { deleteCookie } from '../utils/cookie'
 import ThemeSettings from '../components/config/ThemeSettings'
@@ -17,7 +18,8 @@ const themeOptions = [
 
 /** The settings page of builtin:webui, including the appearance of its shell. */
 const WebuiPage: React.FC<{ managerOverview?: boolean }> = ({ managerOverview = false }) => {
-  const { mode, setMode, lowResourceMode, setLowResourceMode } = useThemeStore()
+  const { mode, setMode } = useThemeStore()
+  const { lowResourceMode, setLowResourceMode } = useLowResourceStore()
   const [confirmLogout, setConfirmLogout] = useState(false)
 
   useEffect(() => {

@@ -7,8 +7,6 @@ interface ThemeState {
   mode: ThemeMode
   isDark: boolean // 解析 auto 之后的结果
   selected: string
-  lowResourceMode: boolean
-  setLowResourceMode: (enabled: boolean) => void
   select: (key: string) => void
   setMode: (mode: ThemeMode) => void
   cycleMode: () => void
@@ -34,21 +32,12 @@ const applyTheme = (isDark: boolean) => {
   }
 }
 
-const applyLowResourceMode = (enabled: boolean) => {
-  if (typeof document !== 'undefined') document.documentElement.classList.toggle('low-resource-mode', enabled)
-}
-
 export const useThemeStore = create<ThemeState>()(
   persist(
     (set, get) => ({
       mode: 'auto',
       isDark: getSystemTheme(),
       selected: 'default',
-      lowResourceMode: false,
-      setLowResourceMode: enabled => {
-        applyLowResourceMode(enabled)
-        set({ lowResourceMode: enabled })
-      },
       select: selected => set({ selected }),
       setMode: (mode: ThemeMode) => {
         const isDark = resolveTheme(mode)
@@ -68,13 +57,11 @@ export const useThemeStore = create<ThemeState>()(
     {
       name: 'llbot-theme',
       storage: createJSONStorage(() => localStorage),
-      partialize: (state) => ({ mode: state.mode, selected: state.selected, lowResourceMode: state.lowResourceMode }),
+      partialize: (state) => ({ mode: state.mode, selected: state.selected }),
       onRehydrateStorage: () => (state) => {
         if (state) {
           if (!['light', 'dark', 'auto'].includes(state.mode)) state.mode = 'auto'
           if (typeof state.selected !== 'string' || !state.selected) state.selected = 'default'
-          state.lowResourceMode = state.lowResourceMode === true
-          applyLowResourceMode(state.lowResourceMode)
           const isDark = resolveTheme(state.mode)
           applyTheme(isDark)
           state.isDark = isDark

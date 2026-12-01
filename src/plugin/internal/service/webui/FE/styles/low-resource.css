@@ -19,14 +19,15 @@
     linear-gradient(160deg, #121114, #16151a 55%, #121418);
 }
 
-:root.low-resource-mode {
-  --glass-alpha-clear: 1;
-  --glass-alpha-regular: 1;
-  --glass-alpha-thick: 1;
-  --glass-alpha-raised: 1;
-  --glass-alpha-dense: 1;
-  --glass-alpha-card: 1;
-  --glass-alpha-bar: 1;
+:root.low-resource-mode,
+.low-resource-mode :is(.glass, .card, .bg-popup, .glass-bar, .glass-chrome, .btn-glass, .glass-on-light, .glass-on-dark) {
+  --glass-alpha-clear: 1 !important;
+  --glass-alpha-regular: 1 !important;
+  --glass-alpha-thick: 1 !important;
+  --glass-alpha-raised: 1 !important;
+  --glass-alpha-dense: 1 !important;
+  --glass-alpha-card: 1 !important;
+  --glass-alpha-bar: 1 !important;
 }
 
 /* Unlayered so these opt-in overrides also cover portals and plugin CSS. */

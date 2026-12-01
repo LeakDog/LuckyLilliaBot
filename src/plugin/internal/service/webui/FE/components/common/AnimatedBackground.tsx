@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import { useThemeStore } from '../../stores/themeStore'
+import { useLowResourceStore } from '../../stores/lowResourceStore'
 import { glassFrame, resetGlassAdaptive, setGlassSource } from '../../utils/glassRuntime'
 import { useTheme } from '../../plugin-host/themes'
 
@@ -284,7 +285,7 @@ const DefaultBackground: React.FC = () => {
 
 const AnimatedBackground: React.FC = () => {
   const { background } = useTheme()
-  const lowResourceMode = useThemeStore(s => s.lowResourceMode)
+  const lowResourceMode = useLowResourceStore(s => s.lowResourceMode)
   if (lowResourceMode) return (
     <div data-static-background aria-hidden="true" className="llbot-static-background fixed inset-0 pointer-events-none" style={{ zIndex: 0 }} />
   )
