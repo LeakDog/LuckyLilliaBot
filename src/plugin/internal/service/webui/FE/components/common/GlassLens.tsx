@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import { registerGlass, unregisterGlass } from '../../utils/glassRuntime'
+import { useThemeStore } from '../../stores/themeStore'
 
 /*
  * Drop in as the first child of a glass element that sits on bare wallpaper.
@@ -13,16 +14,18 @@ interface Props {
 
 const GlassLens: React.FC<Props> = ({ lens = true }) => {
   const ref = useRef<HTMLCanvasElement>(null)
+  const lowResourceMode = useThemeStore(s => s.lowResourceMode)
 
   useEffect(() => {
+    if (lowResourceMode) return
     const canvas = ref.current
     const parent = canvas?.parentElement
     if (!canvas || !parent) return
     registerGlass(parent, lens ? canvas : null)
     return () => unregisterGlass(parent)
-  }, [lens])
+  }, [lens, lowResourceMode])
 
-  return <canvas ref={ref} aria-hidden='true' className='ll-lens' hidden={!lens} />
+  return lowResourceMode ? null : <canvas ref={ref} aria-hidden='true' className='ll-lens' hidden={!lens} />
 }
 
 export default GlassLens

@@ -284,6 +284,10 @@ const DefaultBackground: React.FC = () => {
 
 const AnimatedBackground: React.FC = () => {
   const { background } = useTheme()
+  const lowResourceMode = useThemeStore(s => s.lowResourceMode)
+  if (lowResourceMode) return (
+    <div data-static-background aria-hidden="true" className="llbot-static-background fixed inset-0 pointer-events-none" style={{ zIndex: 0 }} />
+  )
   return background === undefined ? <DefaultBackground /> : (
     <div data-theme-background aria-hidden="true" className="fixed inset-0 pointer-events-none" style={{ background, backgroundSize: 'cover', backgroundPosition: 'center', zIndex: 0 }} />
   )
