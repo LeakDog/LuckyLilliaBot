@@ -4,6 +4,7 @@ import Portal from '../components/common/Portal'
 import SidebarSettings from '../components/config/SidebarSettings'
 import WebuiSettings from '../components/config/WebuiSettings'
 import { useThemeStore } from '../stores/themeStore'
+import { useLowResourceStore } from '../stores/lowResourceStore'
 import { tokenCookieName } from '../utils/api'
 import { deleteCookie } from '../utils/cookie'
 import ThemeSettings from '../components/config/ThemeSettings'
@@ -18,6 +19,7 @@ const themeOptions = [
 /** The settings page of builtin:webui, including the appearance of its shell. */
 const WebuiPage: React.FC<{ managerOverview?: boolean }> = ({ managerOverview = false }) => {
   const { mode, setMode } = useThemeStore()
+  const { lowResourceMode, setLowResourceMode } = useLowResourceStore()
   const [confirmLogout, setConfirmLogout] = useState(false)
 
   useEffect(() => {
@@ -76,6 +78,15 @@ const WebuiPage: React.FC<{ managerOverview?: boolean }> = ({ managerOverview = 
                 )
               })}
             </div>
+            <label className="flex items-center justify-between gap-4 mt-5 cursor-pointer">
+              <span>
+                <span className="block text-sm font-medium text-theme">低占用模式</span>
+                <span id="low-resource-hint" className="block text-xs text-theme-muted mt-1">使用静态背景，关闭玻璃特效和界面动画。仅保存在当前浏览器。</span>
+              </span>
+              <input type="checkbox" role="switch" aria-describedby="low-resource-hint"
+                checked={lowResourceMode} onChange={event => setLowResourceMode(event.target.checked)}
+                className="w-5 h-5 shrink-0 accent-pink-500" />
+            </label>
           </section>
 
           {!managerOverview && (

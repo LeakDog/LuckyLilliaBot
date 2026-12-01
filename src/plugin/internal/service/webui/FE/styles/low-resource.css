@@ -1,0 +1,51 @@
+/* Same palette as the default wallpaper, without a canvas or frame loop. */
+.llbot-static-background {
+  background:
+    radial-gradient(ellipse at 16% 28%, rgb(196 138 232 / 0.46), transparent 52%),
+    radial-gradient(ellipse at 33% 72%, rgb(168 146 246 / 0.4), transparent 52%),
+    radial-gradient(ellipse at 50% 28%, rgb(242 152 204 / 0.4), transparent 52%),
+    radial-gradient(ellipse at 67% 72%, rgb(140 156 250 / 0.4), transparent 52%),
+    radial-gradient(ellipse at 84% 28%, rgb(246 178 210 / 0.4), transparent 52%),
+    linear-gradient(140deg, #e2dffc, #ecdcf8 28%, #f6e0ef 52%, #ecdff6 76%, #e4e0fa);
+}
+
+.dark .llbot-static-background {
+  background:
+    radial-gradient(ellipse at 16% 28%, rgb(186 84 140 / 0.4), transparent 52%),
+    radial-gradient(ellipse at 33% 72%, rgb(118 98 200 / 0.35), transparent 52%),
+    radial-gradient(ellipse at 50% 28%, rgb(68 118 186 / 0.35), transparent 52%),
+    radial-gradient(ellipse at 67% 72%, rgb(56 144 134 / 0.35), transparent 52%),
+    radial-gradient(ellipse at 84% 28%, rgb(184 124 86 / 0.35), transparent 52%),
+    linear-gradient(160deg, #121114, #16151a 55%, #121418);
+}
+
+:root.low-resource-mode,
+.low-resource-mode :is(.glass, .card, .bg-popup, .glass-bar, .glass-chrome, .btn-glass, .glass-on-light, .glass-on-dark) {
+  --glass-alpha-clear: 1 !important;
+  --glass-alpha-regular: 1 !important;
+  --glass-alpha-thick: 1 !important;
+  --glass-alpha-raised: 1 !important;
+  --glass-alpha-dense: 1 !important;
+  --glass-alpha-card: 1 !important;
+  --glass-alpha-bar: 1 !important;
+}
+
+/* Unlayered so these opt-in overrides also cover portals and plugin CSS. */
+.low-resource-mode *,
+.low-resource-mode *::before,
+.low-resource-mode *::after {
+  animation: none !important;
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  scroll-behavior: auto !important;
+}
+
+.low-resource-mode :is(.glass, .card, .bg-popup, .glass-bar, .glass-chrome, .btn-glass) {
+  box-shadow: 0 0 0 1px var(--hairline) !important;
+}
+
+.low-resource-mode :is(.glass, .card, .bg-popup)::before,
+.low-resource-mode canvas.ll-lens {
+  display: none !important;
+}
