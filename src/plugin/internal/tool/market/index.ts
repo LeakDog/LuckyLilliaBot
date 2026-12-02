@@ -14,7 +14,7 @@ import { SHARED_SPECIFIERS } from '../../../host/resolve-hook'
 import { Catalog, type CatalogEntry, type CatalogSnapshot } from './catalog'
 import { ArchiveError, readLocalPackage } from './archive'
 import { Installer, type InstallProgress, type InstallResult, type PackageSource } from './installer'
-import { isExactVersion, isPackageName, pickVersion, PackageVersion, type PackageManifest, type Packument, Registries, RegistryError, type RegistryClient } from './registry'
+import { isPackageName, PackageVersion, type PackageManifest, type Packument, Registries, RegistryError, type RegistryClient } from './registry'
 import { MarketSchema, registriesOf, type MarketSettings } from './settings'
 import { withLocalUpload } from './upload'
 import { matchesOrigin, type PluginOrigin } from './origin'
@@ -300,6 +300,14 @@ export class Market {
 
   private async installCatalog(name: string, version?: string, onProgress?: (progress: InstallProgress) => void): Promise<InstallOutcome> {
     this.assertManageable(name)
+    return this.installPlan(await this.catalogPlan(name, version), onProgress)
+  }
+
+  /**
+   * What installing a plugin from the market writes: the version the catalog lists, and the plugins it needs at
+   * the versions the catalog lists for them. The WebUI and startup requests both install this.
+   */
+  private async catalogPlan(name: string, version?: string): Promise<PlannedPlugin[]> {
     // Keep a single catalog snapshot for the requested plugin and its whole dependency graph.
     const catalog = await this.catalog.load()
     const entry = this.assertListed(catalog, name)
@@ -314,11 +322,13 @@ export class Market {
     }
     const problem = this.incompatibility(chosen)
     if (problem) throw new MarketError(`${name}@${entry.version} cannot run on this bot: ${problem}`, 409)
-    const plan = await this.planPlugins(this.planned(source, name), catalog)
-    return this.installPlan(plan, onProgress)
+    return this.planPlugins(this.planned(source, name), catalog)
   }
 
-  /** Explicit startup requests use npm directly. Existing packages are never updated by this operation. */
+  /**
+   * Explicit startup requests (`--plugin`) install what the market installs: the catalog version, never npm's
+   * latest, so a package the catalog does not list is refused. Existing packages are never updated by this operation.
+   */
   ensureRequested(name: string): Promise<{ names: string[]; installed: InstallOutcome[] }> {
     if (!isPackageName(name)) return Promise.reject(new MarketError('启动插件参数必须是 npm 包名'))
     if (!this.ctx.plugins.packageRootWritable(this.installer.root)) {
@@ -331,29 +341,18 @@ export class Market {
     }
     return this.serial(async () => {
       const existing = this.installedPackages().find(pkg => pkg.name === currentPackageName(name))
-      let main: PlannedPlugin
+      let plan: PlannedPlugin[]
       if (existing) {
-        main = { name, version: existing.version, dependencies: parsePluginDependencies(existing.manifest.dependencies) }
+        // Its missing plugin dependencies come from the catalog, which is loaded only when one is missing
+        plan = await this.planPlugins({ name, version: existing.version, dependencies: parsePluginDependencies(existing.manifest.dependencies) })
       } else {
         this.assertManageable(name)
-        main = this.planned({ manifest: await this.requestedVersion(name, []) }, name)
+        plan = await this.catalogPlan(name)
       }
-      const plan = await this.planPlugins(main, undefined, undefined, (dependency, ranges) => this.requestedVersion(dependency, ranges))
       const installed: InstallOutcome[] = []
       for (const item of plan) if (item.source) installed.push(await this.installPackage(item.source))
       return { names: plan.map(item => item.name), installed }
     })
-  }
-
-  private async requestedVersion(name: string, ranges: string[]): Promise<PackageVersion> {
-    const accept = (candidate: PackageVersion) =>
-      candidate.name === name && isExactVersion(candidate.version) && ranges.every(range => matchesPluginVersion(candidate.version, range))
-      && !this.incompatibility(candidate)
-    const document = await this.registry.packument(name, true, document => !!pickVersion(document, ranges[0] ?? 'latest', accept))
-    if (document.name !== name) throw new MarketError(`npm 返回的包与请求的 ${name} 不符`)
-    const version = pickVersion(document, ranges[0] ?? 'latest', accept)
-    if (!version) throw new MarketError(`${name} 没有满足当前 Bot 和插件依赖要求的 npm 版本`, 409)
-    return version
   }
 
   /** Local uploads need no catalog approval; missing plugin dependencies still come from its pinned versions. */

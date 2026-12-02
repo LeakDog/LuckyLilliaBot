@@ -832,19 +832,37 @@ describe('the market', () => {
   }
 
   describe('explicit startup package requests', () => {
-    it('installs multiple unlisted npm plugins and their required plugins, trusting dependencies before consumers', async () => {
-      publishPlugin('@example/provider', {}, '1.0.0', { listed: false })
-      publishPlugin('@example/consumer', { '@example/provider': '^1.0.0' }, '1.0.0', { listed: false })
-      registry.failCatalog()
+    it('installs the catalog versions of requested plugins and their required plugins, trusting dependencies before consumers', async () => {
+      publishPlugin('@example/provider', {}, '1.0.0')
+      publishPlugin('@example/consumer', { '@example/provider': '^1.0.0' }, '1.0.0')
       await startRequestedPlugins(ctx, ['@example/consumer', PLUGIN], market)
       expect(ctx.plugins.list()).toHaveLength(3)
       expect(ctx.plugins.list().every(entry => entry.state === 'active' && entry.trusted && !entry.disabled)).toBe(true)
-      expect(catalogRequests()).toEqual([])
       expect(JSON.parse(readFileSync(pluginsFile, 'utf8')).trusted).toEqual(expect.arrayContaining(['@example/provider', '@example/consumer', PLUGIN]))
     })
 
+    it('installs the version the catalog pins, not npm latest, so a consumer needing it finds it installed', async () => {
+      publishPlugin('@example/provider', {}, '1.1.2')
+      // npm's latest falls behind the catalog: the catalog version is what the market installs
+      publishPlugin('@example/provider', {}, '1.0.4', { pinnedVersion: '1.1.2' })
+      publishPlugin('@example/consumer', { '@example/provider': '^1.1.2' }, '1.0.0')
+      await startRequestedPlugins(ctx, ['@example/provider', '@example/consumer'], market)
+      expect(installedVersion('@example/provider')).toBe('1.1.2')
+      expect(installedVersion('@example/consumer')).toBe('1.0.0')
+      expect(ctx.plugins.list().filter(entry => entry.name.startsWith('@example/')).every(entry => entry.state === 'active')).toBe(true)
+    })
+
+    it('refuses a package the catalog does not list, and stops when the catalog cannot be loaded', async () => {
+      publishPlugin('@example/private', {}, '1.0.0', { listed: false })
+      await expect(market.ensureRequested('@example/private')).rejects.toThrow('not found in the plugin market list')
+      expect(existsSync(path.join(pluginRoot, '@example/private'))).toBe(false)
+      registry.failCatalog()
+      await expect(market.ensureRequested(PLUGIN)).rejects.toThrow()
+      expect(existsSync(dir())).toBe(false)
+    })
+
     it('reuses installed versions and retains per-entry configuration and multi-entry enable choices without network', async () => {
-      publishPlugin('@example/saved', {}, '1.0.0', { listed: false, files: { 'index.js': "import Schema from 'schemastery'; export const Config = Schema.object({ secret: Schema.string() }); export function apply() {}" } })
+      publishPlugin('@example/saved', {}, '1.0.0', { files: { 'index.js': "import Schema from 'schemastery'; export const Config = Schema.object({ secret: Schema.string() }); export function apply() {}" } })
       await market.ensureRequested('@example/saved')
       const original = ctx.plugins.list().find(entry => entry.name === '@example/saved')!
       await ctx.plugins.updateConfig(original.id, { secret: 'retained' })
@@ -862,7 +880,7 @@ describe('the market', () => {
     })
 
     it('restores retained settings and the original entry id when installing a requested package again', async () => {
-      publishPlugin('@example/retained', {}, '1.0.0', { listed: false })
+      publishPlugin('@example/retained', {}, '1.0.0')
       await startRequestedPlugins(ctx, ['@example/retained'], market)
       const original = ctx.plugins.list().find(entry => entry.name === '@example/retained')!
       await ctx.plugins.updateConfig(original.id, { secret: 'preserve-me' })
@@ -872,19 +890,23 @@ describe('the market', () => {
       expect(ctx.plugins.entrySettings('@example/retained')?.config).toEqual({ secret: 'preserve-me' })
     })
 
-    it('selects a compatible npm release and refuses incompatible installed dependencies without changing them', async () => {
-      publishPlugin('@example/provider', {}, '1.0.0', { listed: false })
-      publishPlugin('@example/provider', {}, '2.0.0', { listed: false, peerDependencies: { '@luckylillia-dev/plugin-sdk': '>=999.0.0' } })
+    it('refuses a catalog version that cannot run on this bot and incompatible installed dependencies without changing them', async () => {
+      publishPlugin('@example/future', {}, '1.0.0')
+      publishPlugin('@example/future', {}, '2.0.0', { peerDependencies: { '@luckylillia-dev/plugin-sdk': '>=999.0.0' } })
+      // No falling back to an older npm release the catalog does not list
+      await expect(market.ensureRequested('@example/future')).rejects.toThrow('cannot run on this bot')
+      expect(existsSync(path.join(pluginRoot, '@example/future'))).toBe(false)
+      publishPlugin('@example/provider', {}, '1.0.0')
       await startRequestedPlugins(ctx, ['@example/provider'], market)
       expect(installedVersion('@example/provider')).toBe('1.0.0')
-      publishPlugin('@example/consumer', { '@example/provider': '^2.0.0' }, '1.0.0', { listed: false })
+      publishPlugin('@example/consumer', { '@example/provider': '^2.0.0' }, '1.0.0')
       await expect(startRequestedPlugins(ctx, ['@example/consumer'], market)).rejects.toThrow('already installed')
       expect(existsSync(path.join(pluginRoot, '@example/consumer'))).toBe(false)
       expect(installedVersion('@example/provider')).toBe('1.0.0')
     })
 
     it('reports failed requested plugins while still attempting independent requests', async () => {
-      publishPlugin('@example/broken', {}, '1.0.0', { listed: false, files: { 'index.js': "export function apply() { throw new Error('startup failed') }" } })
+      publishPlugin('@example/broken', {}, '1.0.0', { files: { 'index.js': "export function apply() { throw new Error('startup failed') }" } })
       await expect(startRequestedPlugins(ctx, ['@example/broken', PLUGIN], market)).rejects.toThrow('@example/broken')
       expect(status()).toMatchObject({ state: 'active', trusted: true })
     })
