@@ -168,3 +168,36 @@ if (qq && session.guildId?.startsWith('qqguild:')) {
 ```
 
 SDK 的 `QQInternal` 包含全部官方接口；`QQGuildInternal` 仅作为已弃用的旧类型导出保留，不能再用 `internalOf(bot, 'qqguild')` 获取接口。
+
+### Satori 内部接口
+
+Satori 客户端通过 `/v1/internal/<路径>` 调用平台自己的接口，和标准接口一样要带 Satori 的 token，以及 `Satori-Platform`、`Satori-User-ID` 请求头选择账号。
+
+没有插件认领的路径调用该账号 `bot.internal` 里某个分组的方法：`POST /v1/internal/<分组>/<方法>`（也可以写成 `<分组>.<方法>`），请求体是参数数组，按顺序作为方法的参数；单个对象视为唯一的参数，空请求体表示没有参数。成功时返回方法结果的 JSON，账号不存在返回 403，方法不存在返回 404，请求体不是 JSON 返回 400，方法抛出异常返回 500 和错误信息。只有分组里的方法能调用：NTQQ 的 `messages`、`files`、`groups` 等原生分组可以，`bot.internal` 根上已弃用的 OneBot 兼容方法和平铺的接口（如官方机器人）不能。
+
+```http
+POST /v1/internal/messages/getSingleMsg
+Authorization: Bearer <token>
+Satori-Platform: llonebot
+Satori-User-ID: 123456
+
+[{ "chatType": 2, "peerUid": "987654" }, 42]
+```
+
+插件可以用 `ctx.satori.internal(名称, 处理函数)` 认领 `/v1/internal/<名称>` 下的全部路径，优先于上面的 `bot.internal` 调用。处理函数和 [`webuiServer.route()`](webui.md#后端接口与鉴权) 一样是带 `fetch` 方法的对象，接收完整 URL 和任意请求方法（插件自带 Hono 时设置 `basePath('/v1/internal/<名称>')`）；Satori 先检查 token，再把请求原样交给它，包括 `Satori-Platform` 和 `Satori-User-ID`。路由随插件卸载，名称只能是一段路径，同名的不能重复注册。要在 Satori 上继续使用旧的 `/v1/internal/onebot11/<action>`，安装 `@luckylillia-dev/plugin-satori-onebot11` 插件。
+
+```ts
+import type { Context } from '@luckylillia-dev/plugin-sdk'
+
+export const inject = ['satori']
+
+export function apply(ctx: Context) {
+  ctx.satori.internal('my-plugin', {
+    fetch(request) {
+      const { pathname } = new URL(request.url)
+      if (pathname !== '/v1/internal/my-plugin/ping') return new Response('not found', { status: 404 })
+      return Response.json({ pong: true })
+    },
+  })
+}
+```

@@ -1,6 +1,6 @@
 import * as Universal from '@satorijs/protocol'
 import { Context } from 'cordis'
-import type { Bot } from '@luckylillia-dev/plugin-sdk'
+import type { Bot, FetchHandler } from '@luckylillia-dev/plugin-sdk'
 import { WebSocket, WebSocketServer } from 'ws'
 import { implemented, neutralContent, neutralPlatform, toWire } from './wire'
 import type SatoriAdapter from './adapter'
@@ -19,39 +19,68 @@ export class SatoriServer {
   private wsServer?: WebSocketServer
   private wsClients: WSContext[] = []
   private routesRegistered = false
+  // Mounted at runtime by plugins (ctx.satori.internal); Hono has no way to unregister a route
+  private internalRoutes = new Map<string, FetchHandler>()
 
   constructor(private ctx: Context, private config: SatoriServer.Config, private adapter: SatoriAdapter) {
     this.app = new Hono()
   }
 
-  async callOneBot11API(action: string, params: Dict) {
-    const onebotAdapter = this.ctx.get('onebot') ?? this.ctx.get('ntOnebot')
-    if (!onebotAdapter) {
-      throw new Error(`OB11 service has not started`)
+  /** Serves /v1/internal/<name>/... with handler until the returned function runs. */
+  mountInternal(name: string, handler: FetchHandler): () => void {
+    if (this.internalRoutes.has(name)) throw new Error(`Satori internal route ${name} is already mounted`)
+    this.internalRoutes.set(name, handler)
+    return () => {
+      if (this.internalRoutes.get(name) === handler) this.internalRoutes.delete(name)
     }
-    // Looked up on every call: the OB11 adapter can be restarted, and actions bind to the instance that built them
-    const handler = onebotAdapter.actionMap.get(action)
-    if (!handler) {
-      throw new Error(`Unsupported OB11 action: ${action}`)
-    }
-    return await handler.handle(params, {
-      messageFormat: 'array',
-      debug: false
-    })
   }
 
-  private async handleOneBotRequest(c: HonoContext, next: Next) {
-    const action = c.req.param('action')!
-    const payload = c.req.method === 'POST' ? await c.req.json() : c.req.query()
-    let result
-    try {
-      result = await this.callOneBot11API(action, payload)
-    } catch (e) {
-      const message = (e as Error).message
-      result = { status: 'failed', retcode: 200, data: null, message, wording: message }
-    }
+  /**
+   * /v1/internal/<path>: Satori's passthrough to the platform's own API, whose request and response formats are the
+   * platform's. A plugin's route serves the paths under its name; the rest is <group>/<method> of the account's
+   * bot.internal, called with the JSON array in the body as its arguments. Only methods of a group are reachable:
+   * functions directly on bot.internal (NTQQ's deprecated OneBot compatibility methods) are not.
+   */
+  private async handleInternal(c: HonoContext) {
+    const path = c.req.path.slice('/v1/internal/'.length)
+    const segments = path.split('/')
+    const mounted = this.internalRoutes.get(segments[0])
+    if (mounted) return mounted.fetch(c.req.raw)
 
-    return c.json(result)
+    if (c.req.method !== 'POST') return c.text('Please use POST method to send requests.', 405)
+    const bot = this.botOf(c)
+    if (!bot) return c.text('login not found', 403)
+    const [groupName, methodName, ...rest] = segments.length === 1 ? path.split('.') : segments
+    // Own properties only, so neither the prototype chain (constructor, __proto__) nor inherited members answer
+    const internal: Record<string, unknown> = bot.internal ?? {}
+    const found = groupName && Object.hasOwn(internal, groupName) ? internal[groupName] : undefined
+    const group = found && typeof found === 'object' ? found as Record<string, unknown> : undefined
+    const method = !rest.length && methodName && group && Object.hasOwn(group, methodName) ? group[methodName] : undefined
+    if (typeof method !== 'function') return c.text('method not found', 404)
+
+    let args: unknown[]
+    try {
+      const text = await c.req.text()
+      const body: unknown = text.trim() ? JSON.parse(text) : []
+      args = Array.isArray(body) ? body : [body]
+    } catch (e) {
+      return c.text(`invalid request body: ${(e as Error).message}`, 400)
+    }
+    try {
+      const result = await method.apply(group, args)
+      return c.json(result ?? null)
+    } catch (e) {
+      this.ctx.logger.error(e)
+      return c.text((e as Error).message, 500)
+    }
+  }
+
+  /** The login the Satori-Platform and Satori-User-ID headers name */
+  private botOf(c: HonoContext): Bot | undefined {
+    const selfId = c.req.header('Satori-User-ID')
+    const platform = c.req.header('Satori-Platform')
+    const neutral = platform ? neutralPlatform(platform) : undefined
+    return selfId && neutral ? this.ctx.bots.get(`${neutral}:${selfId}`) : undefined
   }
 
   public start() {
@@ -119,17 +148,14 @@ export class SatoriServer {
 
     this.app.use('/v1/*', this.checkAuth.bind(this))
 
-    this.app.use('/v1/internal/onebot11/:action', this.handleOneBotRequest.bind(this))
+    this.app.all('/v1/internal/*', this.handleInternal.bind(this))
 
     this.app.get('/v1/*', async (c) => {
       return c.text('Please use POST method to send requests.', 405)
     })
 
     this.app.post('/v1/:name', async (c) => {
-      const selfId = c.req.header('Satori-User-ID')
-      const platform = c.req.header('Satori-Platform')
-      const neutral = platform ? neutralPlatform(platform) : undefined
-      const bot = selfId && neutral ? this.ctx.bots.get(`${neutral}:${selfId}`) : undefined
+      const bot = this.botOf(c)
       if (!bot) {
         return c.text('login not found', 403)
       }

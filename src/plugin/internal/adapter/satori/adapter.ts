@@ -1,24 +1,19 @@
 import * as Universal from '@satorijs/protocol'
 import { Service, Context } from 'cordis'
-import type { Bot } from '@luckylillia-dev/plugin-sdk'
+import type { Bot, FetchHandler, SatoriService } from '@luckylillia-dev/plugin-sdk'
 import { SatoriConfig } from '@/common/types'
 import { SatoriServer } from './server'
 import { featuresOf, toWire, wirePlatform } from './wire'
 import { ObjectToSnake } from 'ts-case-convert'
 
-declare module 'cordis' {
-  interface Context {
-    satori: SatoriAdapter
-  }
-}
-
 type WireEvent = ObjectToSnake<Universal.Event> & { id: number }
 
 /**
  * The bots of the neutral layer (ctx.bots), every one of them, as Satori logins: events from bot/session, API calls
- * to the bot's own methods. Nothing here knows a platform beyond the names clients see (wire.ts).
+ * to the bot's own methods. Nothing here knows a platform beyond the names clients see (wire.ts). ctx.satori is typed
+ * by the plugin SDK, which plugins adding internal routes build against.
  */
-class SatoriAdapter extends Service {
+class SatoriAdapter extends Service implements SatoriService {
   static inject = ['bots']
   private server: SatoriServer
   // Event and login numbers are the adapter's: each bot counts its own events from 1
@@ -45,6 +40,11 @@ class SatoriAdapter extends Service {
       if (removed) this.loginSns.delete(bot.sid)
     })
     return () => this.server.stop()
+  }
+
+  internal(name: string, handler: FetchHandler): () => void {
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) throw new Error(`invalid Satori internal route name ${name}`)
+    return this.ctx.effect(() => this.server.mountInternal(name, handler), `satori.internal(${name})`)
   }
 
   private loginSn(bot: Bot): number {

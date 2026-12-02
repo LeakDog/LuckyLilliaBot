@@ -99,6 +99,7 @@ export function apply(ctx) {
 | 提供共享能力 | `Service` 子类 | 按服务需求 |
 | 页面、配置编辑器和插槽 | `@luckylillia/plugin-sdk/webui` | 浏览器模块 |
 | `HTTP API`、`webhook` | `ctx.webuiServer.route()` | `webuiServer` |
+| 给 Satori 客户端加内部接口 | `ctx.satori.internal()`，见 [Satori 内部接口](cross-platform.md#satori-内部接口) | `satori` |
 | 日志 | `ctx.logger('插件名')` | 无 |
 
 插件运行在 Bot 的 Node.js 进程中，没有沙箱。首次启用第三方插件需要用户信任；其 WebUI 模块随插件启用自动加载。配置、生效范围、消息顺序、插件多实例和热重载由宿主管理。
