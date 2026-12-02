@@ -1,3 +1,12 @@
+V9.0.11
+更新时间 2026-12-02
+
+* 修复 --plugin 命令行参数安装插件失败
+* Satori 支持用 /v1/internal/<分组>/<方法> 调用账号的原生接口
+* 插件可以用 ctx.satori.internal() 给 Satori 添加内部接口
+* Satori 不再内置 /v1/internal/onebot11，需要时安装「Satori OneBot 11 扩展」插件
+
+=================
 V9.0.10
 更新时间 2026-12-01
 
