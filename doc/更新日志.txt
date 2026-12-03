@@ -5,6 +5,8 @@ V9.0.11
 * Satori 支持用 /v1/internal/<分组>/<方法> 调用账号的原生接口
 * 插件可以用 ctx.satori.internal() 给 Satori 添加内部接口
 * Satori 不再内置 /v1/internal/onebot11，需要时安装「Satori OneBot 11 扩展」插件
+* Satori 的 NTQQ platform 改为 ntqq，所有账号的 adapter 改为 luckylillia-<platform>；不再兼容 llonebot 请求头
+* Satori 扩展消息元素及属性统一使用 adapter 前缀，不再接受旧前缀输入；外部客户端的旧平台账号配置需迁移
 
 =================
 V9.0.10

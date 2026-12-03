@@ -64,13 +64,13 @@ describe('Satori WebSocket Protocol', () => {
       sn: 1,
       type: 'message-created',
       self_id: '123456',
-      platform: 'llonebot',
+      platform: 'ntqq',
       timestamp: Date.now(),
     }
     expect(event).toHaveProperty('id')
     expect(event).toHaveProperty('type')
     expect(event).toHaveProperty('self_id')
     expect(event).toHaveProperty('platform')
-    expect(event.platform).toBe('llonebot')
+    expect(event.platform).toBe('ntqq')
   })
 })

@@ -2,7 +2,7 @@ import * as Universal from '@satorijs/protocol'
 import { Context } from 'cordis'
 import type { Bot, FetchHandler } from '@luckylillia-dev/plugin-sdk'
 import { WebSocket, WebSocketServer } from 'ws'
-import { implemented, neutralContent, neutralPlatform, toWire } from './wire'
+import { implemented, InvalidMessageContent, neutralContent, toWire } from './wire'
 import type SatoriAdapter from './adapter'
 import { ObjectToSnake } from 'ts-case-convert'
 import { Hono, Context as HonoContext, Next } from 'hono'
@@ -79,8 +79,7 @@ export class SatoriServer {
   private botOf(c: HonoContext): Bot | undefined {
     const selfId = c.req.header('Satori-User-ID')
     const platform = c.req.header('Satori-Platform')
-    const neutral = platform ? neutralPlatform(platform) : undefined
-    return selfId && neutral ? this.ctx.bots.get(`${neutral}:${selfId}`) : undefined
+    return selfId && platform ? this.ctx.bots.get(`${platform}:${selfId}`) : undefined
   }
 
   public start() {
@@ -168,6 +167,7 @@ export class SatoriServer {
         const result = await this.call(bot, method, await c.req.json())
         return c.json(result ?? {})
       } catch (e) {
+        if (e instanceof InvalidMessageContent) return c.text(e.message, 400)
         this.ctx.logger.error(e)
         return c.text((e as Error).message, 500)
       }
@@ -182,7 +182,11 @@ export class SatoriServer {
       return toWire(await bot.sendMessage(payload.channel_id, content, { relay: true, referrer: payload.referrer }), bot.platform)
     }
     const call = (bot as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[method.name]
-    return toWire(await call.apply(bot, method.fields.map(field => payload[field.name])), bot.platform)
+    const args = method.fields.map(field => {
+      const value = payload[field.name]
+      return field.name === 'content' && typeof value === 'string' ? neutralContent(value, bot.platform) : value
+    })
+    return toWire(await call.apply(bot, args), bot.platform)
   }
 
   public async stop() {

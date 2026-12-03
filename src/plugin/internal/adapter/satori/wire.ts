@@ -1,27 +1,20 @@
 import h from '@satorijs/element'
 import { Methods } from '@satorijs/protocol'
 import type { Bot } from '@luckylillia-dev/plugin-sdk'
+import { camelize } from 'cosmokit'
 
-// Satori clients have always seen the NT account as `llonebot`, with its own elements `llonebot:*` and faces marked
-// `platform="llonebot"`; the NTQQ protocol plugin registers it as `ntqq`. Everything else goes
-// out under the name it has inside.
-const WIRE_NAMES: Record<string, string> = { ntqq: 'llonebot' }
-
-export function wirePlatform(platform: string): string {
-  return WIRE_NAMES[platform] ?? platform
+export function adapterName(platform: string): string {
+  return `luckylillia-${platform}`
 }
 
-/** Undefined for a neutral name that clients know by another one. */
-export function neutralPlatform(platform: string): string | undefined {
-  if (Object.hasOwn(WIRE_NAMES, platform)) return
-  return Object.keys(WIRE_NAMES).find(neutral => WIRE_NAMES[neutral] === platform) ?? platform
-}
+export class InvalidMessageContent extends Error {}
 
 type Rewrite = (element: h) => h
 
-function rewrite(content: string, from: string, change: Rewrite): string {
+function rewrite(content: string, from: readonly string[], change: Rewrite, faces: boolean): string {
   // Left as it is unless there is something to rename, so the markup stays byte for byte
-  if (!content.includes(`<${from}:`) && !content.includes('<face')) return content
+  if (!from.some(prefix => content.includes(`<${prefix}:`) || [' ', '\t', '\r', '\n'].some(space => content.includes(`${space}${prefix}:`)))
+    && !(faces && content.includes('<face'))) return content
   const visit = (elements: h[]): h[] => elements.map((element) => {
     const changed = change(element)
     return h(changed.type, changed.attrs, visit(element.children))
@@ -29,29 +22,43 @@ function rewrite(content: string, from: string, change: Rewrite): string {
   return visit(h.parse(content)).join('')
 }
 
-function rename(element: h, from: string, to: string, face: (attrs: Record<string, any>) => Record<string, any>): h {
-  if (element.type === 'face') return h('face', face(element.attrs))
-  if (element.type.startsWith(`${from}:`)) return h(`${to}:${element.type.slice(from.length + 1)}`, element.attrs)
-  return element
+function rename(element: h, from: readonly string[], to: string, face?: (attrs: Record<string, any>) => Record<string, any>): h {
+  const name = (value: string, prefixes = from, target = to) => {
+    const prefix = prefixes.find(prefix => value.startsWith(`${prefix}:`))
+    return prefix ? `${target}:${value.slice(prefix.length + 1)}` : value
+  }
+  // Element parses attribute names into camelCase, including the adapter's hyphenated prefix.
+  const attrPrefixes = from.map(prefix => camelize(prefix))
+  let attrs = Object.fromEntries(Object.entries(element.attrs).map(([key, value]) => [name(key, attrPrefixes, camelize(to)), value]))
+  if (element.type === 'face' && face) attrs = face(attrs)
+  return h(name(element.type), attrs)
 }
 
 /** A bot's element markup as its clients know it. */
 export function wireContent(content: string, platform: string): string {
-  const wire = WIRE_NAMES[platform]
-  if (!wire) return content
-  return rewrite(content, platform, element => rename(element, platform, wire, attrs => ({ ...attrs, platform: wire })))
+  const from = [platform]
+  return rewrite(content, from, element => rename(element, from, adapterName(platform),
+    platform === 'ntqq' ? attrs => ({ ...attrs, platform }) : undefined), platform === 'ntqq')
 }
 
 /** A client's element markup as the neutral layer reads it. */
 export function neutralContent(content: string, platform: string): string {
-  const wire = WIRE_NAMES[platform]
-  if (!wire) return content
-  return rewrite(content, wire, element => rename(element, wire, platform, ({ platform: _, ...attrs }) => attrs))
+  const from = [adapterName(platform)]
+  const obsolete = [platform, 'llonebot']
+  return rewrite(content, [...from, ...obsolete], element => {
+    const oldElement = obsolete.some(prefix => element.type.startsWith(`${prefix}:`))
+    const oldAttribute = Object.keys(element.attrs).some(key => obsolete.some(prefix => key.startsWith(`${camelize(prefix)}:`)))
+    if (oldElement || oldAttribute || (element.type === 'face' && element.attrs.platform === 'llonebot')) {
+      throw new InvalidMessageContent(`Use ${adapterName(platform)}: for extension elements and attributes, and ${platform} for platform.`)
+    }
+    return rename(element, from, platform,
+      platform === 'ntqq' ? ({ platform: _, ...attrs }) => attrs : undefined)
+  }, true)
 }
 
 /**
- * An event or resource as clients get it: every `platform` field and every message `content` renamed, and nothing
- * undefined, as JSON would have it.
+ * An event or resource as clients get it: message elements converted without mutating the bot's data,
+ * and nothing undefined, as JSON would have it. Platform names already match the bot's platform.
  */
 export function toWire<T>(value: T, platform: string): T {
   if (Array.isArray(value)) return value.map(item => toWire(item, platform)) as T
@@ -59,8 +66,7 @@ export function toWire<T>(value: T, platform: string): T {
   const out: Record<string, unknown> = {}
   for (const [key, field] of Object.entries(value)) {
     if (field === undefined) continue
-    if (key === 'platform' && typeof field === 'string') out[key] = wirePlatform(field)
-    else if (key === 'content' && typeof field === 'string') out[key] = wireContent(field, platform)
+    if (key === 'content' && typeof field === 'string') out[key] = wireContent(field, platform)
     else out[key] = toWire(field, platform)
   }
   return out as T

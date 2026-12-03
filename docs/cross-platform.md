@@ -169,6 +169,14 @@ if (qq && session.guildId?.startsWith('qqguild:')) {
 
 SDK 的 `QQInternal` 包含全部官方接口；`QQGuildInternal` 仅作为已弃用的旧类型导出保留，不能再用 `internalOf(bot, 'qqguild')` 获取接口。
 
+### Satori 账号与扩展命名
+
+Satori 的 `login.platform` 使用账号的内部平台名（如 `ntqq`、`qq`、`telegram`），`login.adapter` 为 `luckylillia-<platform>`。HTTP `login.get`、WebSocket READY 的 `logins` 和登录事件使用相同格式；普通事件的 `platform` 和 `login.platform` 也使用内部平台名。
+
+HTTP 请求头使用 `Satori-Platform: ntqq` 和 `Satori-User-ID: <QQ号>` 选择 NTQQ 账号。标准接口和账号原生接口不再接受 `Satori-Platform: llonebot`，旧请求返回 403 `login not found`。客户端原先按 `llonebot:<账号>` 保存的账号配置或数据，需要自行迁移到 `ntqq:<账号>`。
+
+Satori 对外的扩展元素及扩展属性以 adapter 命名，例如 `<luckylillia-ntqq:ark>`、`<luckylillia-qq:markdown>`。宿主和本地插件仍使用 `ntqq:ark`、`qq:markdown` 等内部名称，转换仅发生在 Satori 收发边界。发送、编辑消息必须使用新前缀；旧的 `llonebot:*`、该账号的内部平台前缀（如 `ntqq:*`）及 `<face platform="llonebot">` 返回 400，不调用账号的发送或编辑方法。返回消息统一使用新前缀。NTQQ 的 `<face>` 元素使用 `platform="ntqq"`。
+
 ### Satori 内部接口
 
 Satori 客户端通过 `/v1/internal/<路径>` 调用平台自己的接口，和标准接口一样要带 Satori 的 token，以及 `Satori-Platform`、`Satori-User-ID` 请求头选择账号。
@@ -178,7 +186,7 @@ Satori 客户端通过 `/v1/internal/<路径>` 调用平台自己的接口，和
 ```http
 POST /v1/internal/messages/getSingleMsg
 Authorization: Bearer <token>
-Satori-Platform: llonebot
+Satori-Platform: ntqq
 Satori-User-ID: 123456
 
 [{ "chatType": 2, "peerUid": "987654" }, 42]

@@ -742,7 +742,7 @@ describe('guilds', () => {
       await vi.waitFor(() => expect(frames.some(frame => frame.op === Opcode.READY)).toBe(true))
       const ready = frames.find(frame => frame.op === Opcode.READY)
       expect(ready.body.logins).toHaveLength(1)
-      expect(ready.body.logins[0]).toMatchObject({ platform: 'qq', user: { id: 'APPID' } })
+      expect(ready.body.logins[0]).toMatchObject({ platform: 'qq', adapter: 'luckylillia-qq', user: { id: 'APPID' } })
       groupAt('S1', ' group')
       push('AT_MESSAGE_CREATE', guildMessage({ id: 'S1' }))
       await vi.waitFor(() => expect(frames.filter(frame => frame.body?.type === 'message-created')).toHaveLength(2))

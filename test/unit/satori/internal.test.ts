@@ -17,7 +17,7 @@ beforeEach(async () => {
   const ntBot: Bot = {
     platform: 'ntqq', selfId: '123456', sid: 'ntqq:123456', status: 1,
     user: { id: '123456', name: 'TestBot' }, sendMessage: async () => [],
-    // Clients know ntqq as llonebot (wire.ts). A native group next to a deprecated OneBot compatibility method, as the NTQQ plugin builds bot.internal
+    // A native group next to a deprecated OneBot compatibility method, as the NTQQ plugin builds bot.internal
     internal: { messages: Object.freeze({ getSingleMsg }), setGroupCard },
   }
   await ctx.plugin(BotsService)
@@ -35,18 +35,27 @@ function request(path: string, init: RequestInit & { login?: boolean; token?: st
     headers: {
       'Content-Type': 'application/json',
       ...token ? { Authorization: `Bearer ${token}` } : {},
-      ...login ? { 'Satori-Platform': 'llonebot', 'Satori-User-ID': '123456' } : {},
+      ...login ? { 'Satori-Platform': 'ntqq', 'Satori-User-ID': '123456' } : {},
       ...rest.headers,
     },
   }))
 }
 
 describe('Satori internal API of the account', () => {
-  it('calls a method of a bot.internal group with the JSON array as its arguments', async () => {
-    const response = await request('messages/getSingleMsg', { body: JSON.stringify([{ chatType: 2, peerUid: '987' }, '42']) })
+  it('calls a native method using the canonical NTQQ header', async () => {
+    const response = await request('messages/getSingleMsg', {
+      body: JSON.stringify([{ chatType: 2, peerUid: '987' }, '42']),
+    })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ args: [{ chatType: 2, peerUid: '987' }, '42'] })
     expect(getSingleMsg).toHaveBeenCalledExactlyOnceWith({ chatType: 2, peerUid: '987' }, '42')
+  })
+
+  it('rejects the obsolete llonebot header without calling the native method', async () => {
+    const response = await request('messages/getSingleMsg', { headers: { 'Satori-Platform': 'llonebot' } })
+    expect(response.status).toBe(403)
+    expect(await response.text()).toBe('login not found')
+    expect(getSingleMsg).not.toHaveBeenCalled()
   })
 
   it('takes group.method too, a lone object as the only argument and an empty body as none', async () => {

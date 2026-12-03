@@ -1,6 +1,10 @@
 import { Context, Fiber } from 'cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Bot, NeutralEvent } from '@luckylillia-dev/plugin-sdk'
+import { Opcode } from '@satorijs/protocol'
+import type { Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { WebSocket } from 'ws'
 import BotsService from '@/universal/bots'
 import SatoriAdapter from '@/plugin/internal/adapter/satori/adapter'
 
@@ -60,21 +64,21 @@ function message(content: string, userId = '555') {
 }
 
 describe('events', () => {
-  it('preserves NTQQ wire names, elements and the event envelope', async () => {
+  it('publishes the canonical NTQQ platform and preserves the event envelope', async () => {
     await message('hi<face id="13" type="1" name="呲牙"/><ntqq:ark data="{&quot;prompt&quot;:&quot;[分享]标题&quot;}">[分享]标题</ntqq:ark>')
     const [event] = dispatched
     expect(Object.keys(event).sort()).toEqual(
       ['channel', 'guild', 'id', 'login', 'member', 'message', 'platform', 'self_id', 'sn', 'timestamp', 'type', 'user'].sort(),
     )
     expect(event).toMatchObject({
-      id: 1, sn: 1, type: 'message-created', self_id: '123456', platform: 'llonebot',
-      login: { sn: 1, platform: 'llonebot', user: { id: '123456' } },
+      id: 1, sn: 1, type: 'message-created', self_id: '123456', platform: 'ntqq',
+      login: { sn: 1, platform: 'ntqq', user: { id: '123456' } },
       message: { id: '2|987654|42', created_at: 1700000000000 },
       user: { id: '555', name: 'Alice', is_bot: false },
       channel: { id: '987654', type: 0, name: 'Test Group' }, guild: { id: '987654' },
     })
     expect(event.message.content).toBe(
-      'hi<face id="13" type="1" name="呲牙" platform="llonebot"/><llonebot:ark data="{&quot;prompt&quot;:&quot;[分享]标题&quot;}">[分享]标题</llonebot:ark>',
+      'hi<face id="13" type="1" name="呲牙" platform="ntqq"/><luckylillia-ntqq:ark data="{&quot;prompt&quot;:&quot;[分享]标题&quot;}">[分享]标题</luckylillia-ntqq:ark>',
     )
     expect(Object.keys(event.login).sort()).toEqual(['platform', 'sn', 'user'])
   })
@@ -94,30 +98,30 @@ describe('events', () => {
       message: { id: 'q1', content: 'official' }, channel: { id: 'G1', type: 0 },
     } as NeutralEvent)
     expect(dispatched.map(event => [event.type, event.platform, event.sn, event.login.sn])).toEqual([
-      ['login-added', 'qq', 1, 1], ['message-created', 'llonebot', 2, 2], ['message-created', 'qq', 3, 1],
+      ['login-added', 'qq', 1, 1], ['message-created', 'ntqq', 2, 2], ['message-created', 'qq', 3, 1],
     ])
-    expect(dispatched[0].login).toMatchObject({ platform: 'qq', adapter: 'qq', user: { id: 'APPID', name: 'Official' } })
+    expect(dispatched[0].login).toMatchObject({ platform: 'qq', adapter: 'luckylillia-qq', user: { id: 'APPID', name: 'Official' } })
   })
 
   it('removes an unloaded protocol\'s login and adds it again after reload', async () => {
-    const previous = await (await request('login.get', 'llonebot', '123456', {})).json()
+    const previous = await (await request('login.get', 'ntqq', '123456', {})).json()
     await ntqq.dispose()
     expect(ctx.bots.get('ntqq:123456')).toBeUndefined()
     expect(dispatched).toHaveLength(1)
     expect(dispatched[0]).toMatchObject({
-      type: 'login-removed', self_id: '123456', platform: 'llonebot',
-      login: { sn: previous.sn, user: { id: '123456', name: 'TestBot' } },
+      type: 'login-removed', self_id: '123456', platform: 'ntqq',
+      login: { sn: previous.sn, platform: 'ntqq', adapter: 'luckylillia-ntqq', user: { id: '123456', name: 'TestBot' } },
     })
-    expect((await request('login.get', 'llonebot', '123456', {})).status).toBe(403)
+    expect((await request('login.get', 'ntqq', '123456', {})).status).toBe(403)
     await ctx.plugin(ntPlugin)
-    expect(dispatched[1]).toMatchObject({ type: 'login-added', login: { user: { id: '123456' } } })
+    expect(dispatched[1]).toMatchObject({ type: 'login-added', login: { platform: 'ntqq', adapter: 'luckylillia-ntqq', user: { id: '123456' } } })
     expect(dispatched[1].login.sn).toBeGreaterThan(previous.sn)
   })
 
   it('keeps login numbers unique after another bot is removed and registered again', async () => {
     const plugin = { inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(official) } }
     const first = await ctx.plugin(plugin)
-    const ntLogin = await (await request('login.get', 'llonebot', '123456', {})).json()
+    const ntLogin = await (await request('login.get', 'ntqq', '123456', {})).json()
     await first.dispose()
     await ctx.plugin(plugin)
     expect(dispatched.map(event => event.type)).toEqual(['login-added', 'login-removed', 'login-added'])
@@ -127,20 +131,65 @@ describe('events', () => {
 })
 
 describe('API', () => {
+  it('requires the canonical NTQQ header and rejects the old alias', async () => {
+    const canonical = await request('login.get', 'ntqq', '123456', {})
+    const legacy = await request('login.get', 'llonebot', '123456', {})
+    expect([canonical.status, legacy.status]).toEqual([200, 403])
+    const login = await canonical.json()
+    expect(await legacy.text()).toBe('login not found')
+    expect(login).toMatchObject({ platform: 'ntqq', adapter: 'luckylillia-ntqq' })
+    expect((await request('login.get', 'ntqq', 'missing', {})).status).toBe(403)
+    expect((await request('login.get', 'luckylillia-ntqq', '123456', {})).status).toBe(403)
+  })
+
+  it('publishes canonical platforms and branded adapters for every login in WebSocket READY', async () => {
+    const telegram: Bot = { platform: 'telegram', selfId: 'TGID', sid: 'telegram:TGID', status: 1, sendMessage: async () => [] }
+    await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(official); ctx.bots.register(telegram) } })
+    const { server } = ctx.satori as unknown as { server: { httpServer: Server } }
+    await vi.waitFor(() => expect(server.httpServer.listening).toBe(true))
+    const socket = new WebSocket(`ws://127.0.0.1:${(server.httpServer.address() as AddressInfo).port}/v1/events`)
+    try {
+      const ready = new Promise<any>((resolve, reject) => {
+        socket.once('error', reject)
+        socket.once('message', data => resolve(JSON.parse(data.toString())))
+        socket.once('open', () => socket.send(JSON.stringify({ op: Opcode.IDENTIFY, body: {} })))
+      })
+      const payload = await ready
+      expect(payload.op).toBe(Opcode.READY)
+      expect(payload.body.logins.map(({ platform, adapter, user }: any) => [platform, adapter, user.id])).toEqual([
+        ['ntqq', 'luckylillia-ntqq', '123456'], ['qq', 'luckylillia-qq', 'APPID'], ['telegram', 'luckylillia-telegram', 'TGID'],
+      ])
+      for (const login of payload.body.logins) {
+        expect(await (await request('login.get', login.platform, login.user.id, {})).json()).toEqual(login)
+      }
+    } finally {
+      socket.terminate()
+    }
+  })
+
   it('selects bots by wire platform and passes Satori arguments in method order', async () => {
-    expect((await request('guild.list', 'ntqq', '123456', {})).status).toBe(403)
-    expect((await request('guild.member.role.set', 'llonebot', '123456', { guild_id: '987654', user_id: '555', role_id: '3' })).status).toBe(200)
+    expect((await request('friend.list', 'ntqq', '123456', {})).status).toBe(200)
+    expect((await request('guild.member.role.set', 'ntqq', '123456', { guild_id: '987654', user_id: '555', role_id: '3' })).status).toBe(200)
     expect(setGuildMemberRole).toHaveBeenCalledExactlyOnceWith('987654', '555', '3')
-    await request('channel.mute', 'llonebot', '123456', { channel_id: '987654', guild_id: '987654', enable: false })
+    await request('channel.mute', 'ntqq', '123456', { channel_id: '987654', guild_id: '987654', enable: false })
     expect(muteChannel).toHaveBeenCalledExactlyOnceWith('987654', '987654', false)
   })
 
-  it('marks client sends as relayed and renames their elements in both directions', async () => {
-    const response = await request('message.create', 'llonebot', '123456', { channel_id: '987654', content: '<llonebot:ark data="{&quot;app&quot;:&quot;x&quot;}"/>' })
+  it('accepts and responds with adapter-prefixed elements', async () => {
+    const response = await request('message.create', 'ntqq', '123456', { channel_id: '987654', content: '<luckylillia-ntqq:ark data="{&quot;app&quot;:&quot;x&quot;}"/>' })
     expect(response.status).toBe(200)
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith('987654', '<ntqq:ark data="{&quot;app&quot;:&quot;x&quot;}"/>', { relay: true, referrer: undefined })
     const [sent] = await response.json()
-    expect(sent.content).toContain('<llonebot:ark ')
+    expect(sent.content).toContain('<luckylillia-ntqq:ark ')
+  })
+
+  it.each(['llonebot', 'ntqq'])('rejects obsolete %s elements before sending', async prefix => {
+    const response = await request('message.create', 'ntqq', '123456', {
+      channel_id: '987654', content: `<message><${prefix}:ark/></message>`,
+    })
+    expect(response.status).toBe(400)
+    expect(await response.text()).toContain('luckylillia-ntqq:')
+    expect(sendMessage).not.toHaveBeenCalled()
   })
 
   it('passes the referrer through for a passive reply', async () => {
@@ -151,10 +200,27 @@ describe('API', () => {
     send.mockRestore()
   })
 
+  it('converts adapter-prefixed elements when editing a message too', async () => {
+    const editMessage = vi.fn(async () => {})
+    const bot: Bot = { ...official, editMessage }
+    await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(bot) } })
+    const response = await request('message.update', 'qq', 'APPID', {
+      channel_id: 'G1', message_id: 'M1', content: '<luckylillia-qq:markdown>hi</luckylillia-qq:markdown>',
+    })
+    expect(response.status).toBe(200)
+    expect(editMessage).toHaveBeenCalledExactlyOnceWith('G1', 'M1', '<qq:markdown>hi</qq:markdown>')
+    editMessage.mockClear()
+    const obsolete = await request('message.update', 'qq', 'APPID', {
+      channel_id: 'G1', message_id: 'M1', content: '<qq:markdown>hi</qq:markdown>',
+    })
+    expect(obsolete.status).toBe(400)
+    expect(editMessage).not.toHaveBeenCalled()
+  })
+
   it('advertises each bot\'s methods and features and returns 404 for missing methods', async () => {
     await ctx.plugin({ inject: ['bots'], apply: (ctx: Context) => { ctx.bots.register(official) } })
-    const login = await (await request('login.get', 'llonebot', '123456', {})).json()
-    expect(login).toMatchObject({ platform: 'llonebot', adapter: 'llonebot', user: { id: '123456', name: 'TestBot' } })
+    const login = await (await request('login.get', 'ntqq', '123456', {})).json()
+    expect(login).toMatchObject({ platform: 'ntqq', adapter: 'luckylillia-ntqq', user: { id: '123456', name: 'TestBot' } })
     expect(login.features).toEqual(expect.arrayContaining(['message.create', 'friend.list', 'guild.member.role.set', 'message.face', 'guild.plain']))
     expect(login.features).not.toContain('message.update')
     expect((await request('friend.list', 'qq', 'APPID', {})).status).toBe(404)
