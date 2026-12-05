@@ -74,7 +74,7 @@ export async function apply(ctx: Context, config: QQOfficialConfig) {
     }
     // The button stays in a loading state until acknowledged
     if (type === 'INTERACTION_CREATE' && payload.d?.id && !config.manualAcknowledge) {
-      bot.internal.acknowledgeInteraction(payload.d.id, { code: 0 })
+      bot.internal.group.acknowledgeInteraction(payload.d.id, { code: 0 })
         .catch((e: Error) => logger.warn('回应按钮交互失败: %s', e.message))
     }
     let event: SatoriEvent | undefined

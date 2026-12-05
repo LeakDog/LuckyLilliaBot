@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { QQOfficialApi } from '@/plugin/internal/protocol/qq-official/api'
-import { groupInternal, guildInternal } from '@/plugin/internal/protocol/qq-official/internal'
+import { groupInternal, guildInternal, officialInternal } from '@/plugin/internal/protocol/qq-official/internal'
 
 function fakeApi() {
   const request = vi.fn(async () => ({ ok: true }))
@@ -35,5 +35,15 @@ describe('internal endpoints', () => {
     expect(request).toHaveBeenLastCalledWith('PUT', `/channels/C1/messages/M1/reactions/2/${encodeURIComponent(grin)}`, undefined, { params: undefined })
     await internal.sendDM('DMG', { content: 'hi' })
     expect(request).toHaveBeenLastCalledWith('POST', '/dms/DMG/messages', { content: 'hi' }, { params: undefined })
+  })
+
+  it('groups official endpoints under frozen group and guild namespaces and forwards join-request callbacks', async () => {
+    const request = vi.fn(async () => ({ list: [{ join_request_id: 'JR1', member_openid: 'M1' }] }))
+    const onJoinRequests = vi.fn()
+    const internal = officialInternal({ request } as unknown as QQOfficialApi, { onJoinRequests })
+    expect(Object.isFrozen(internal.group)).toBe(true)
+    expect(Object.isFrozen(internal.guild)).toBe(true)
+    await internal.group.getJoinRequestList('G1')
+    expect(onJoinRequests).toHaveBeenCalledExactlyOnceWith('G1', [{ join_request_id: 'JR1', member_openid: 'M1' }])
   })
 })

@@ -7,7 +7,7 @@ import type { SatoriEvent } from '../../../../universal/types'
 import { ApiError, QQOfficialApi } from './api'
 import { decodeChannel, decodeGuild, decodeGuildContent, decodeGuildDispatch, decodeGuildMember, DecodeHost, GuildDecodeHost, GuildDecodeOptions, privateChannel, privateTarget } from './decode'
 import { textToMarkdown } from './elements'
-import { GuildInternal, guildInternal, officialInternal } from './internal'
+import { GuildInternal, officialInternal } from './internal'
 import { guildElements, guildResource, isGuildId, rawGuildId, rawGuildValue } from './guildIds'
 import { fallback } from '../../../../universal/fallback'
 import { loadMedia } from './media'
@@ -117,15 +117,13 @@ export class QQOfficialBot implements Bot, DecodeHost {
     this.sid = `${this.platform}:${this.selfId}`
     this.streams = new StreamStates(ctx)
     this.user = { id: this.selfId }
-    this.internal = officialInternal(api)
-    // Join requests listed by a plugin can be answered by their id too
-    const list = this.internal.getJoinRequestList
-    this.internal.getJoinRequestList = async (group, params) => {
-      const result = await list(group, params)
-      for (const item of result?.list ?? []) this.registerJoinRequest(item.join_request_id, group, item.member_openid)
-      return result
-    }
-    this.menu = new MenuManager(ctx, this.internal, config)
+    this.internal = officialInternal(api, {
+      // Join requests listed by a plugin can be answered by their id too
+      onJoinRequests: (group, list) => {
+        for (const item of list) this.registerJoinRequest(item.join_request_id, group, item.member_openid)
+      },
+    })
+    this.menu = new MenuManager(ctx, this.internal.group, config)
     this.guild = new QQGuildClient(this)
   }
 
@@ -155,7 +153,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
   async initialize() {
     const logger = this.ctx.logger('qq-official')
     try {
-      const me = await guildInternal(this.api).getMe()
+      const me = await this.internal.guild.getMe()
       if (me?.username) this.user.name = me.username
       if (me?.avatar) this.user.avatar = me.avatar
       // Stands for the bot in mentions until a group message shows its id there
@@ -227,7 +225,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
       const user = await this.getUser(openid)
       return { id: guildId, name: user.name ?? openid, avatar: user.avatar }
     }
-    const group = await this.internal.getGroupInfo(guildId)
+    const group = await this.internal.group.getGroupInfo(guildId)
     return { id: group.group_openid ?? guildId, name: group.group_name }
   }
 
@@ -242,7 +240,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
       const user = await this.getUser(openid)
       return { id: channelId, type: Channel.Type.DIRECT, name: user.name ?? openid }
     }
-    const group = await this.internal.getGroupInfo(channelId)
+    const group = await this.internal.group.getGroupInfo(channelId)
     return { id: group.group_openid ?? channelId, type: Channel.Type.TEXT, name: group.group_name }
   }
 
@@ -253,7 +251,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
 
   async getGuildMember(guildId: string, userId: string): Promise<NeutralResource> {
     if (isGuildId(guildId)) return this.exposeGuild(await this.guild.getGuildMember(rawGuildId(guildId), this.guildUserTarget(userId)), 'member')
-    return this.decodeMember(await this.internal.getGroupMember(guildId, userId))
+    return this.decodeMember(await this.internal.group.getGroupMember(guildId, userId))
   }
 
   async getGuildMemberList(guildId: string, next?: string): Promise<{ data: NeutralResource[]; next?: string }> {
@@ -261,21 +259,21 @@ export class QQOfficialBot implements Bot, DecodeHost {
       const page = await this.guild.getGuildMemberList(rawGuildId(guildId), next)
       return { ...page, data: page.data.map(member => this.exposeGuild(member, 'member')) }
     }
-    const page = await this.internal.getGroupMembers(guildId, next ? { cursor: next } : undefined)
+    const page = await this.internal.group.getGroupMembers(guildId, next ? { cursor: next } : undefined)
     return { data: (page?.members ?? []).map(member => this.decodeMember(member)), next: page?.next_cursor || undefined }
   }
 
   /** `permanent` also puts the member on the group's blacklist. */
   async kickGuildMember(guildId: string, userId: string, permanent?: boolean) {
     if (isGuildId(guildId)) return this.guild.kickGuildMember(rawGuildId(guildId), this.guildUserTarget(userId))
-    await this.internal.batchRemoveGroupMembers(guildId, { member_openids: [userId], add_to_member_blacklist: !!permanent })
+    await this.internal.group.batchRemoveGroupMembers(guildId, { member_openids: [userId], add_to_member_blacklist: !!permanent })
   }
 
   /** `duration` in ms; 0 lifts the mute. */
   async muteGuildMember(guildId: string, userId: string, duration: number) {
     if (isGuildId(guildId)) return this.guild.muteGuildMember(rawGuildId(guildId), this.guildUserTarget(userId), duration)
     const op = duration <= 0 ? 'del' as const : await this.muteOp(guildId, userId)
-    await this.internal.setRestrictChatSetting(guildId, {
+    await this.internal.group.setRestrictChatSetting(guildId, {
       members: [{
         op,
         member_openid: userId,
@@ -288,7 +286,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
   async handleGuildMemberRequest(messageId: string, approve: boolean, comment?: string) {
     const request = this.joinRequests.get(messageId)
     if (!request) throw new Error(`没有这个入群申请: ${messageId}`)
-    await this.internal.approveJoinRequest(request.group, request.member, {
+    await this.internal.group.approveJoinRequest(request.group, request.member, {
       op: approve ? 'approve' : 'decline',
       join_request_id: messageId,
       reject_reason: approve ? undefined : comment,
@@ -305,7 +303,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
 
   /** The bot's own place in a group: its role, whether it may send proactively, what messages it gets. */
   async refreshBotGroupState(guildId: string) {
-    const state = await this.internal.getBotGroupState(guildId)
+    const state = await this.internal.group.getBotGroupState(guildId)
     if (state?.member_role) (this.user as { role?: string }).role = state.member_role
     return state
   }
@@ -535,7 +533,7 @@ export class QQOfficialBot implements Bot, DecodeHost {
 
   private async muteOp(guildId: string, userId: string): Promise<'add' | 'update'> {
     try {
-      const setting = await this.internal.getRestrictChatSetting(guildId)
+      const setting = await this.internal.group.getRestrictChatSetting(guildId)
       return setting?.members?.some(member => member.member_openid === userId) ? 'update' : 'add'
     } catch {
       return 'add'
@@ -587,7 +585,7 @@ export class QQGuildClient implements GuildDecodeHost {
 
   constructor(readonly parent: QQOfficialBot) {
     this.selfId = parent.selfId
-    this.internal = guildInternal(parent.api)
+    this.internal = parent.internal.guild
     this.streams = new StreamStates(parent.ctx)
   }
 

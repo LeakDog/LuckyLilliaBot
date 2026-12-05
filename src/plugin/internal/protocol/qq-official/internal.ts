@@ -181,11 +181,37 @@ export const groupInternal = (api: QQOfficialApi) => define<GroupInternal>(api, 
 
 export const guildInternal = (api: QQOfficialApi) => define<GuildInternal>(api, GUILD_ROUTES)
 
-/** Both API surfaces on the one QQ bot. The old group send/delete names keep their meaning. */
-export function officialInternal(api: QQOfficialApi) {
+export interface OfficialInternalOptions {
+  onJoinRequests?(groupOpenid: string, list: JoinRequest[]): void
+}
+
+export type OfficialInternal = GroupInternal & Omit<GuildInternal, keyof GroupInternal> & {
+  readonly group: Readonly<GroupInternal>
+  readonly guild: Readonly<GuildInternal>
+  sendGuildMessage: GuildInternal['sendMessage']
+  deleteGuildMessage: GuildInternal['deleteMessage']
+}
+
+/**
+ * Grouped under `group` and `guild` (reachable both from plugins and Satori `/v1/internal/<group>/<method>`),
+ * with deprecated root methods retained for existing SDK callers.
+ */
+export function officialInternal(api: QQOfficialApi, options?: OfficialInternalOptions): OfficialInternal {
+  const group = groupInternal(api)
+  if (options?.onJoinRequests) {
+    const list = group.getJoinRequestList
+    group.getJoinRequestList = async (groupOpenid, params) => {
+      const result = await list(groupOpenid, params)
+      if (result?.list?.length) options.onJoinRequests!(groupOpenid, result.list)
+      return result
+    }
+  }
   const guild = guildInternal(api)
-  return Object.assign(guild, {
+  return Object.assign({}, guild, {
     sendGuildMessage: guild.sendMessage,
     deleteGuildMessage: guild.deleteMessage,
-  }, groupInternal(api))
+  }, group, {
+    group: Object.freeze(group),
+    guild: Object.freeze(guild),
+  })
 }

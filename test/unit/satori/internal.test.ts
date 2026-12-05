@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Bot } from '@luckylillia-dev/plugin-sdk'
 import BotsService from '@/universal/bots'
 import SatoriAdapter from '@/plugin/internal/adapter/satori/adapter'
+import type { QQOfficialApi } from '@/plugin/internal/protocol/qq-official/api'
+import { officialInternal } from '@/plugin/internal/protocol/qq-official/internal'
 
 const TOKEN = 'secret'
 let ctx: Context
@@ -81,6 +83,28 @@ describe('Satori internal API of the account', () => {
     getSingleMsg.mockRejectedValueOnce(new Error('peer not found'))
     const failed = await request('messages/getSingleMsg')
     expect([failed.status, await failed.text()]).toEqual([500, 'peer not found'])
+  })
+
+  it('routes qq bot group and guild internal calls while hiding deprecated root methods', async () => {
+    const apiRequest = vi.fn(async (...args: unknown[]) => ({ args }))
+    const qqBot: Bot = {
+      platform: 'qq', selfId: 'app-1', sid: 'qq:app-1', status: 1,
+      user: { id: 'app-1', name: 'QQBot' }, sendMessage: async () => [],
+      internal: officialInternal({ request: apiRequest } as unknown as QQOfficialApi),
+    }
+    await ctx.plugin({ inject: ['bots'], apply(ctx: Context) { ctx.bots.register(qqBot) } })
+    const qqHeaders = { 'Satori-Platform': 'qq', 'Satori-User-ID': 'app-1' }
+
+    const groupRes = await request('group/getGroupInfo', { headers: qqHeaders, body: JSON.stringify(['G_OPENID']) })
+    expect(groupRes.status).toBe(200)
+    expect(apiRequest).toHaveBeenLastCalledWith('GET', '/v2/groups/G_OPENID/info', undefined, { params: undefined })
+
+    const guildRes = await request('guild.sendMessage', { headers: qqHeaders, body: JSON.stringify(['CH_1', { content: 'hi' }]) })
+    expect(guildRes.status).toBe(200)
+    expect(apiRequest).toHaveBeenLastCalledWith('POST', '/channels/CH_1/messages', { content: 'hi' }, { params: undefined })
+
+    expect((await request('getGroupInfo', { headers: qqHeaders, body: JSON.stringify(['G_OPENID']) })).status).toBe(404)
+    expect((await request('sendGuildMessage', { headers: qqHeaders, body: JSON.stringify(['CH_1', { content: 'hi' }]) })).status).toBe(404)
   })
 })
 

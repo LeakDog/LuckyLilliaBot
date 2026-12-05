@@ -144,12 +144,11 @@ export interface Bot {
   /** The account itself, as a Satori user. */
   readonly user?: NeutralResource
   /**
-   * The platform's own API, for what has no Satori method. The QQ account (`ntqq`): the OneBot 11 actions
-   * with the go-cqhttp and LLOneBot extensions, camelCased (`set_group_card` is `setGroupCard`), one object of the
-   * OneBot parameters, resolving to the action's `data` and rejecting with its error; a `message_id` may be a
-   * `session.messageId`. The QQ official bot: its REST API.
+   * The platform's own API, including namespaced capabilities. Use internalOf() for platform-specific types.
+   * NTQQ: native capability groups and deprecated OneBot-compatible methods share the root.
    */
-  readonly internal?: Record<string, (...args: any[]) => Promise<any>>
+  // Retain the permissive root for existing generic callers; internalOf() supplies exact platform types.
+  readonly internal?: Readonly<Record<string, any>>
   sendMessage(channelId: string, content: h.Fragment, options?: SendOptions): Promise<NeutralResource[]>
   sendPrivateMessage?(userId: string, content: h.Fragment, options?: SendOptions): Promise<NeutralResource[]>
   getMessage?(channelId: string, messageId: string): Promise<NeutralResource>

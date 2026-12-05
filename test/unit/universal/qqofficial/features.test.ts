@@ -312,15 +312,15 @@ describe('markdown and buttons', () => {
       if (call.path === '/v2/media-images/complete') return { body: image }
       if (call.path === '/v2/media-images') return { body: { images: [image], next_cursor: '', total: 1 } }
     }
-    const prepared = await qq().internal.prepareMediaImage({ file_name: 'preview.png', file_size: 123, content_type: 'image/png', md5: 'a'.repeat(32), sha1: 'b'.repeat(40) })
-    const uploaded = await qq().internal.completeMediaImage({ upload_id: prepared.upload_id, md5: 'a'.repeat(32) })
-    expect((await qq().internal.getMediaImages({ cursor: 'cursor-1' })).total).toBe(1)
+    const prepared = await qq().internal.group.prepareMediaImage({ file_name: 'preview.png', file_size: 123, content_type: 'image/png', md5: 'a'.repeat(32), sha1: 'b'.repeat(40) })
+    const uploaded = await qq().internal.group.completeMediaImage({ upload_id: prepared.upload_id, md5: 'a'.repeat(32) })
+    expect((await qq().internal.group.getMediaImages({ cursor: 'cursor-1' })).total).toBe(1)
     const content = '![封面 #560px #395px](' + uploaded.url + ')\n\n**视频标题**\n\nAI 总结：示例'
     await qq().sendMessage('G1', h('markdown', {}, content))
     expect(messages()).toHaveLength(1)
     expect(messages()[0].body).toEqual({ msg_type: 2, markdown: { content } })
     expect(calls.some(call => call.path.endsWith('/files'))).toBe(false)
-    await qq().internal.deleteMediaImage(uploaded.image_id)
+    await qq().internal.group.deleteMediaImage(uploaded.image_id)
     expect(calls.filter(call => call.path.startsWith('/v2/media-images')).map(call => [call.method, call.path, call.query])).toEqual([
       ['POST', '/v2/media-images/prepare', ''],
       ['POST', '/v2/media-images/complete', ''],
@@ -687,9 +687,9 @@ describe('guilds', () => {
     await qq().deleteReaction('qqguild:CH1', 'qqguild:GM1', '1:4')
     expect(await qq().getReactionList('qqguild:CH1', 'qqguild:GM1', '1:4')).toMatchObject({ data: [{ id: 'qqguild:U9' }], next: 'NEXT' })
     expect(calls).toContainEqual(expect.objectContaining({ method: 'PATCH', path: '/guilds/GU1/members/U9/mute', body: { mute_seconds: 60 } }))
-    await qq().internal.sendMessage('GROUP', { content: 'raw group' })
-    await qq().internal.sendGuildMessage('CHANNEL', { content: 'raw guild' })
-    await qq().internal.deleteGuildMessage('CHANNEL', 'MESSAGE')
+    await qq().internal.group.sendMessage('GROUP', { content: 'raw group' })
+    await qq().internal.guild.sendMessage('CHANNEL', { content: 'raw guild' })
+    await qq().internal.guild.deleteMessage('CHANNEL', 'MESSAGE')
     expect(messages().slice(-2).map(call => call.path)).toEqual(['/v2/groups/GROUP/messages', '/channels/CHANNEL/messages'])
     expect(calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/channels/CHANNEL/messages/MESSAGE' }))
     expect(await qq().getUser('APPID')).toMatchObject({ id: 'APPID', name: 'TestBot' })
