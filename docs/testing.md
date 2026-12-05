@@ -1,12 +1,12 @@
 # 开发与测试
 
-日常开发先编译并热重载，自动化测试验证消息和业务逻辑；平台实际权限、额度和上传结果仍需连接平台验证。
+日常开发用热重载联调，自动化测试覆盖消息匹配与业务逻辑。
 
 ## 开发
 
-`--plugin-dir <目录>` 在默认 `data/plugins` 外增加扫描目录，可指定多次。`--plugin-hmr` 开热重载，也可在实例 `plugins.json` 顶层设 `hmr: true`；否则手动点卡片重载。
+`--plugin-dir <目录>` 可在默认 `data/plugins` 外增加扫描目录（支持多次传入）。`--plugin-hmr` 开启热重载（也可在实例 `plugins.json` 顶层设 `hmr: true`），未开启时可在插件卡片手动重载。
 
-源码 Bot 的 tsx 可加载 .ts；发布版 Bot 使用已构建 JS。推荐开发和发布共用 lib 入口并开 tsc watch，也可添加 development 条件：
+源码 Bot 的 `tsx` 可直接加载 `.ts`，发布版 Bot 加载已构建的 JS。推荐开发与发布共用 `lib` 入口并开启 `tsc --watch`，也可以在 `exports` 中增加 `development` 条件：
 
 ```json
 {
@@ -18,9 +18,9 @@
 }
 ```
 
-源码 Bot 优先加载存在的 development 源码，发布版使用 JS。development 不代替发布构建。
+源码 Bot 会优先加载存在的 `development` 源码，发布版仍走 `default` 产物。
 
-仓库的 `npm run dev` 排除了 `data` 和同级的 `LuckyLillia.Plugins`，其它目录插件被 tsx 加载后可能触发整个进程重启。直接调用 tsx 时将排除参数放在入口前：
+仓库的 `npm run dev` 已排除 `data` 和同级的 `LuckyLillia.Plugins`，其他目录的插件被 `tsx` 加载后可能触发整个进程重启；直接调用 `tsx` 时把排除参数放在入口前：
 
 ```sh
 npx tsx watch --exclude "./data/**" --exclude "/path/to/plugins/**" src/main/main.ts --plugin-dir /path/to/plugins --plugin-hmr
@@ -30,17 +30,9 @@ npx tsx watch --exclude "./data/**" --exclude "/path/to/plugins/**" src/main/mai
 
 ### 在仓库外开发
 
-可以直接使用 npm 上的 SDK 和脚手架，无需克隆 Bot 仓库：
+在独立目录创建和构建插件的步骤见[独立目录开发](getting-started.md#独立目录开发推荐)。
 
-```sh
-npx -p @luckylillia-dev/plugin-sdk luckylillia-plugin create my-plugin
-cd my-plugin
-npm install
-npm run build
-npm test
-```
-
-需要联调尚未发布的 SDK 源码时，先在 Bot 仓库运行 `npm run build:sdk`，再将插件的 `devDependencies.@luckylillia-dev/plugin-sdk` 改为 `file:<Bot仓库>/packages/plugin-sdk` 并重新安装依赖。将 `<Bot仓库>` 替换为实际路径，含空格时给参数加引号。保留 `peerDependencies` 中的 SDK 兼容版本；file 路径仅用于本地开发依赖。
+需要联调尚未发布的 SDK 源码时，先在 Bot 仓库运行 `npm run build:sdk`，再将插件的 `devDependencies["@luckylillia-dev/plugin-sdk"]` 临时改为 `file:<Bot仓库>/packages/plugin-sdk` 并重新安装依赖（将 `<Bot仓库>` 替换为实际路径，含空格时加引号）。保留 `peerDependencies` 中的 SDK 兼容版本；`file:` 路径仅用于本地开发依赖，发布前改回版本号。
 
 ## 测试
 
@@ -84,17 +76,17 @@ it('发送原生 markdown 或默认降级内容', async () => {
 
 | API | 用途 |
 |---|---|
-| `await createTestApp()` | 带 bots/commands/http/timer 的 Context 和临时存储 |
+| `await createTestApp()` | 带 `bots`/`commands`/`http`/`timer` 的 `Context` 和临时存储 |
 | `await app.ctx.plugin(plugin, config)` | 挂载被测插件 |
-| `app.bot({ platform?, selfId?, features?, internal? })` | 注册假 Bot，默认 test:bot |
+| `app.bot({ platform?, selfId?, features?, internal? })` | 注册假 Bot，默认 `test:bot` |
 | `bot.receive(content, options?)` | 模拟消息，等待处理完成并返回期间发送的元素标记 |
-| `bot.sent` | 全部发送记录，含 channelId/content |
-| `bot.emit(type, data?)` | 模拟成员、按钮等其它事件 |
-| `app.commands` | 可修改 prefixes/bare/owners |
+| `bot.sent` | 全部发送记录，含 `channelId`/`content` |
+| `bot.emit(type, data?)` | 模拟成员、按钮等其他事件 |
+| `app.commands` | 可修改 `prefixes`/`bare`/`denyNotice`/`owners`/`aliases`/`permissions` |
 | `app.dataDir` | 临时数据目录 |
 | `await app.dispose()` | 清理测试环境和临时数据 |
 
-receive 支持 userId/name/guildId/channelId/event，未给 `guildId` 是私聊，给了为群聊。一个 app 里每个 `sid` 必须唯一；创建多个相同平台 Bot 时指定不同 `selfId`。
+`receive` 支持 `userId`/`name`/`guildId`/`channelId`/`event`，未给 `guildId` 是私聊，给了为群聊。一个 `app` 里每个 `sid` 必须唯一；创建多个相同平台 Bot 时指定不同 `selfId`。
 
 以下用例可以追加到起步测试文件：
 
@@ -107,11 +99,11 @@ it('群内 @ 不影响 ping 匹配', async () => {
 })
 ```
 
-测试 internal 调用时传入 vi.fn(async (...) => ...) 等 mock。权限测试可通过 event.member.roles 补充角色，或给测试 Bot 增加所需可选方法。
+测试 `internal` 调用时传入 `vi.fn(async (...) => ...)` 等 mock。权限测试可通过 `event.member.roles` 补充角色，或给测试 Bot 增加所需可选方法。
 
 ### 异步问答
 
-不能先 await 完发起 prompt 的 receive，再发送回答。先保留 Promise，等待问题发出后提交下一条消息。下面可追加到起步测试文件，并从 vitest 导入 vi：
+不能先 `await` 完发起 `prompt` 的 `receive`，再发送回答。先保留 Promise，等待问题发出后提交下一条消息。下面可追加到起步测试文件，并从 `vitest` 导入 `vi`：
 
 ```ts
 it('等待同一用户回答', async () => {
@@ -132,10 +124,8 @@ it('等待同一用户回答', async () => {
 
 ### 测试边界
 
-工具不提供真实登录、上传、平台连接、平台额度、数据库或 WebUI。依赖数据库/AI/自定义服务时，按目标挂临时真实服务或 mock。HTTP 默认真实出网，需隔离时使用 http/fetch-init、本地服务器或服务 mock。
+`@luckylillia-dev/plugin-sdk/testing` 不包含真实平台连接、数据库、WebUI 及完整 `PluginService`（不模拟清单扫描、插件信任、生效范围和 WebUI 消息排序）：
 
-测试环境没有完整 PluginService，不自动模拟清单扫描、插件信任、生效范围、WebUI 消息排序和市场安装。普通中间件可测试 `next`，宿主范围和排序需集成测试或实际 WebUI 验证。
-
-bot.sent 是发送前改写及默认降级后的元素标记，不是最终平台上传载荷。声明 features 仅表示假 Bot 接受原生元素，不能证明真实平台权限或能力。
-
-前端界面的验证方法见[在宿主中验证](webui.md#在宿主中验证)。
+- 依赖数据库、AI 或自定义服务时，可在 `app.ctx` 上挂载临时服务或 mock；HTTP 默认真实出网，需隔离时可拦截 `http/fetch-init`、起本地服务或 mock `http`。
+- `bot.sent` 记录的是经过 `bot/before-send` 和默认降级后的元素标记。
+- 前端界面的验证方式见[在宿主中验证](webui.md#在宿主中验证)。

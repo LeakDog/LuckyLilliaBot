@@ -6,18 +6,18 @@
 
 ### 后端入口
 
-后端支持 cordis 原生插件形状：命名导出的 `apply`、默认导出函数、带 `apply` 的对象，或 Service 子类。通常采用[TypeScript 示例](getting-started.md#带配置和指令的示例)的命名导出：
+后端支持 cordis 原生插件形状：命名导出的 `apply`、默认导出函数、带 `apply` 的对象，或 `Service` 子类。通常采用 [TypeScript 示例](getting-started.md#带配置和指令的示例)的命名导出：
 
 | 导出 | 用途 |
 |---|---|
 | `name` | cordis 插件名称；WebUI 展示名由清单控制 |
 | `inject` | 插件启动时必须就绪的服务 |
-| `Config` | 运行时配置 schema |
-| `apply(ctx, config)` | 挂载逻辑，config 已补默认值并校验 |
+| `Config` | 运行时配置 Schema |
+| `apply(ctx, config)` | 挂载逻辑，`config` 已补默认值并校验 |
 
-Context 连接服务、事件和生命周期。通过自己的 `ctx` 注册监听器、命令、子插件和资源，宿主卸载插件时会一并撤销。模块顶层应以定义为主，避免 import 时建立连接或启动长期任务。
+`Context` 连接服务、事件和生命周期。通过自己的 `ctx` 注册的监听器、指令、子插件和资源，在插件卸载时会自动撤销。模块顶层应以声明为主，避免在 `import` 阶段建立连接或启动后台任务。
 
-`ctx.plugin(plugin, config)` 挂载受当前插件生命周期管理的子插件。使用其它独立插件的能力时，通过服务注入和类型导入，不直接 import 其入口代码。
+`ctx.plugin(plugin, config)` 用于挂载随当前插件生命周期管理的子插件。复用其他独立插件的能力时，通过服务注入访问其运行时服务，不要直接 `import` 入口去重复挂载；如需使用依赖插件在 `exports` 中公开的辅助模块或类型，先按[声明插件包依赖](#声明插件包依赖)声明后再导入。
 
 ### 声明服务依赖
 
@@ -41,15 +41,29 @@ export const inject = ['bots', 'http']
 }
 ```
 
-`inject` 决定运行时等待哪些服务；清单 required/optional/implements 让 WebUI 不执行代码也能说明服务依赖、找到提供者并提示冲突。required 与顶层 `inject` 保持一致，但清单不代替实际注入。插件包已安装、版本匹配不代表服务已就绪；仍需等待提供者启用并完成初始化。
+`inject` 决定运行时等待哪些服务；清单中的 `required`、`optional`、`implements` 供 WebUI 在不执行代码的情况下展示依赖关系、定位提供者并提示冲突，需与 `inject` 保持一致。
 
-可选逻辑放在局部 `ctx.inject(['服务名'], callback)`：服务出现时挂载这部分，消失时清理。不要将可选服务列入顶层 `inject`，只有可选功能需要的插件也不要列入必需的 `llbot.dependencies`。使用其他插件服务时，从其包导入类型并声明 peer dependency，必需的插件另列入 `llbot.dependencies`；运行时通过 `ctx` 访问，不直接 import 其插件入口。
+可选能力使用局部 `ctx.inject(['服务名'], callback)` 挂载：服务就绪时执行回调，服务消失时自动清理。不要把可选服务放进顶层 `inject`，也不要将仅用于可选功能的插件写入 `llbot.dependencies`：
+
+```ts
+export function apply(ctx: Context) {
+  ctx.inject(['ffmpeg'], (ctx) => {
+    // 仅在 ffmpeg 服务可用时注册相关逻辑，服务停止时自动撤销
+    ctx.command('media-info <path>', '查看媒体信息').action(async (_, file) => {
+      const info = await ctx.ffmpeg.probe(file)
+      return `${info.format} ${info.width}x${info.height}`
+    })
+  })
+}
+```
+
+如果为可选插件的服务类型在 `peerDependencies` 中声明了该包，需同时在 `peerDependenciesMeta` 中标注 `optional: true`，避免市场安装器将其作为必需依赖装入 `node_modules`。
 
 ### 生命周期与清理
 
-`inject` 中的服务全部就绪后执行 `apply`。服务消失会卸载依赖方，恢复后重新挂载。平台临时离线表现为 `bot.status` 变化，通用插件不需要因此重启。
+`inject` 中的服务全部就绪后宿主才会调用 `apply()`；依赖服务消失时插件会随之卸载，服务恢复后重新挂载。平台短暂离线仅表现为 `bot.status` 变化，不会重启通用插件。
 
-通过 `ctx` 注册的事件、命令、定时器和子插件会自动清理。其它资源使用 `ctx.effect`：
+通过 `ctx` 注册的事件、指令、定时器和子插件会自动清理，其他资源（文件监听、子进程、端口、WebSocket、需要取消的 `AbortController` 等）通过 `ctx.effect` 登记清理函数：
 
 ```ts
 import { watch } from 'node:fs'
@@ -63,11 +77,11 @@ export function watchFile(ctx: Context, filename: string) {
 }
 ```
 
-`ctx.interval(task, delay)`、`ctx.timeout(task, delay)`、throttle 和 debounce 由 timer 提供，也随调用方清理。全局定时器、子进程、端口和 WebSocket 必须登记 disposer。异步请求要处理异常，需要取消时用 AbortController 并在卸载时 abort。
+`ctx.interval(task, delay)`、`ctx.timeout(task, delay)`、`ctx.throttle()` 和 `ctx.debounce()` 由 `timer` 服务提供，会随插件自动清理。
 
-**后端不要依赖 `apply` 的返回值清理。** cordis 对可构造函数采用构造调用，函数声明形式的 `apply` 返回值不是可靠的 disposer。普通插件使用 `ctx.effect`；Service 子类可在 `[Service.init]` 返回清理函数。浏览器端 WebUIPlugin 有独立约定，可以返回 cleanup。
+**后端不要依赖 `apply` 的返回值做清理。** cordis 会对可构造函数采用构造调用，函数声明形式的 `apply` 返回值不会作为 disposer 执行。普通插件用 `ctx.effect`，`Service` 子类可在 `[Service.init]` 返回清理函数（前端 `WebUIPlugin` 支持直接返回 cleanup）。
 
-停用、改配置、重载均可重复发生。不要把某次挂载的 Context、Bot、连接保存到无法清理的模块级单例中；持久数据放存储或数据库。
+停用、改配置和热重载都会重复触发挂载，不要把单次挂载的 `Context`、`Bot` 或连接缓存在无法清理的模块级单例中。
 
 ## 依赖与提供的服务
 
@@ -99,11 +113,14 @@ export function watchFile(ctx: Context, filename: string) {
 }
 ```
 
-`llbot.dependencies` 是必需的插件包关系，宿主按扫描到的插件包检查是否已安装、版本是否匹配；WebUI 同时展示包名、要求的版本和提供者状态。缺包或版本不匹配时不会运行消费者。字段只能填写插件包名和 semver 范围，不接受 Git、文件路径、URL 或 npm 别名；内置的 `bots`、`database` 等服务按[服务依赖](#声明服务依赖)声明。
+`llbot.dependencies` 声明必需的独立插件依赖，字段只能填完整 npm 包名和 semver 范围（不接受 Git、路径、URL 或 npm 别名）。宿主按扫描到的插件包校验版本，缺包或不匹配时不启动消费方；内置服务（`bots`、`database` 等）则按[声明服务依赖](#声明服务依赖)声明。
 
-市场如何安装和检查这些依赖，见[市场兼容性](publishing.md#市场兼容性)。
+消费方也可以直接 `import` `llbot.dependencies` 中声明插件通过 `exports` 公开的辅助子路径：宿主会将其解析到提供者已安装的同一份包实例（共享模块状态，不复制进消费方的 `node_modules`），并在提供者重载时自动刷新消费方。
 
-`peerDependencies` 保留 SDK 和插件 API 的兼容声明，开发时另行提供其类型；它本身不触发插件市场安装。普通 npm 库写在包顶层的 `dependencies`，安装到这个插件自己的 `node_modules`。不要用普通库依赖代替 `llbot.dependencies`。
+市场如何解析和安装这些依赖，见[市场兼容性](publishing.md#市场兼容性)。
+
+- **`peerDependencies`**：声明 SDK 与兼容的外部包版本。市场安装器会跳过宿主共享包和 `llbot.dependencies` 中的插件包，但**会安装其他非可选的 `peerDependencies`**；若只为可选插件的类型声明了 `peerDependencies`（未写入 `llbot.dependencies`），需同时添加 `"peerDependenciesMeta": { "<包名>": { "optional": true } }`。
+- **顶层 `dependencies`**：声明插件自用的普通 npm 库，安装在插件自己的 `node_modules` 中，不要用它代替 `llbot.dependencies`。
 
 ### 提供服务
 
@@ -129,13 +146,13 @@ export default class Greetings extends Service {
 }
 ```
 
-清单声明 `"implements": ["greetings"]`，可用 `"labels": { "greetings": "问候服务" }` 提供面向用户的名称。消费者导入对应类型后 `inject` greetings，调用 `ctx`.greetings.greet('小明')。
+清单声明 `"implements": ["greetings"]`，可用 `"labels": { "greetings": "问候服务" }` 提供面向用户的名称。消费者导入对应类型后 `inject` `greetings`，调用 `ctx.greetings.greet('小明')`。
 
 同一服务域不能注册同名服务。两个启用条目提供同名服务时，WebUI 提示冲突，后注册者可能失败。服务需要多实例时，应设计服务域或自己的实例 API，不能仅复制同名提供者。
 
 ### 可选媒体转换
 
-安装并启用 `@luckylillia-dev/plugin-ffmpeg` 后可以使用 `ctx.ffmpeg`：`probe()` 读取媒体信息、`decodeAudio()` / `encodeAudio()` / `transcodeAudio()` 转换音频、`thumbnail()` 生成 PNG 封面。SDK 导出对应的 `FFmpegAPI`、`FFmpegAudioFormat` 和 `FFmpegMediaInfo` 类型。Bot 不内置这个插件；只有媒体功能需要时，用局部 `ctx.inject(['ffmpeg'], ...)` 挂载这部分，并在不可用时给用户安装提示或使用自己的 fallback。插件全部功能都依赖转换时才放入顶层 `inject` 和必需依赖。
+安装并启用 `@luckylillia-dev/plugin-ffmpeg` 后可通过 `ctx.ffmpeg` 调用媒体能力：`version()` / `silkVersion?.()`（插件 1.1+ 原生 SILK 能力）、`probe()` 读取媒体信息、`decodeAudio()` / `encodeAudio()` / `transcodeAudio()` 转换音频（1.1+ 支持 QQ/Skype SILK 解码）、`thumbnail()` 生成 PNG 封面，SDK 导出对应的 `FFmpegAPI`、`FFmpegAudioFormat` 和 `FFmpegMediaInfo` 类型。该插件非内置，仅部分功能需要时建议用局部 `ctx.inject(['ffmpeg'], ...)` 挂载，核心功能完全依赖时再写入顶层 `inject` 和 `llbot.dependencies`。
 
 ### 使用外部 AI 服务
 

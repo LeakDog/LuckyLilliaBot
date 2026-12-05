@@ -55,7 +55,7 @@ my-plugin/
 - `name` 使用合法的 npm 包名。脚手架默认生成 `luckylillia-plugin-*`，也可使用 npm scope，例如 `@luckylillia-dev/plugin-aiprovider`。
 - `main` 或 `exports["."]` 指向后端入口。ESM 的 `.js` 文件需要 `"type": "module"`。
 - SDK 的 `peerDependencies` 用于兼容性检查。插件包依赖和服务依赖的声明见[依赖与提供的服务](basics.md#依赖与提供的服务)。
-- `llbot.hidden` 从 WebUI 列表隐藏条目，`llbot.preview` 显示开发中标记，两者都不是权限设置。
+- `llbot.hidden` 从 WebUI 列表隐藏条目，`llbot.preview` 显示开发中标记。
 - `llbot.launch` 声明写入配置的启动参数和环境变量，见[声明启动参数和环境变量](#声明启动参数和环境变量)。
 
 ### 分类
@@ -68,13 +68,11 @@ my-plugin/
 | `adapter` | 适配器 | 对外提供 OneBot、Satori、Milky 等协议 |
 | `chat` | 消息互动 | 自动回复、复读、游戏 |
 | `tool` | 工具 | 通知、黑名单、独立工具 |
-| `service` | 依赖组件 | 为其它插件提供共享服务 |
+| `service` | 依赖组件 | 为其他插件提供共享服务 |
 | `theme` | 主题 | WebUI 配色、背景和界面样式 |
-| `other` | 其他 | 其它或未指定分类 |
+| `other` | 其他 | 其他或未指定分类 |
 
-分类按表中顺序显示。未知值记录警告并归入「其他」，插件仍可加载。
-
-市场使用登记时选择并保存在目录中的 `category`，分类值和顺序与上表一致。统一插件列表支持分类筛选，卡片显示分类标签；旧目录未填写分类时归入「其他」。目录中的未知分类会使目录校验失败，建议登记选择与包内 `llbot.category` 保持一致。
+分类按表中顺序展示；未知值会记录警告并归入「其他」。登记到插件市场时也会从以上七项中选择 `category`，建议与包内 `llbot.category` 保持一致。
 
 ### 名字、作者、图标和详情
 
@@ -90,17 +88,13 @@ my-plugin/
 
 | 字段 | 支持的内容 | 显示方式 |
 |---|---|---|
-| `llbot.icon` | 支持的 lucide 图标名，或包内 `.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.svg` 图片 | 建议图片为正方形、至少 96px；裁切填满圆角方块，插件未运行时变灰 |
-| `llbot.details` | 包内 Markdown 路径 | 在详情的「完整说明」中展示，默认折叠；Info 入口不依赖此字段 |
-| `llbot.screenshots` | 路径或 `{ src, caption }` 组成的数组 | 在简介之后显示演示图片及其说明；图片可放大查看，Markdown 位于其后的「完整说明」中，默认折叠 |
+| `llbot.icon` | 支持的 lucide 图标名，或包内 `.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.svg` 图片 | 建议正方形、至少 96px，插件未运行时变灰 |
+| `llbot.details` | 包内 Markdown 路径 | 展示在详情弹窗默认折叠的「完整说明」中 |
+| `llbot.screenshots` | 路径或 `{ src, caption }` 数组 | 展示在简介之后、完整说明之前，点击可放大 |
 
-详情 Markdown 支持标题、段落、列表、表格、代码、引用和图片，保留段落内换行，不执行 HTML。链接支持 HTTP(S) 和 `mailto`；图片支持相对 Markdown 的包内路径及 HTTP(S) URL。
+详情弹窗依次展示 `llbot.title`、`description` 简介、截图和默认折叠的「完整说明」。详情 Markdown 支持标题、段落、列表、表格、代码、引用、HTTP(S)/`mailto` 链接及包内相对路径或 HTTP(S) 图片（保留段落内换行，不执行 HTML）；若首个内容块是一级标题会自动省略，避免与主标题重复。
 
-详情弹框依次显示 `llbot.title`、`description` 简介、截图，以及默认折叠的「完整说明」（`llbot.details` 的内容）。Markdown 的第一个内容块是一级标题时，详情中省略它，避免与主标题重复。未安装的插件只展示市场目录里的简介和截图，不读取远端 README。
-
-素材必须已经存在于包中，路径不能越界。文件缺失或类型错误会记录警告并忽略该项。发布时将素材目录加入 `files`。安装前的市场展示还有独立字段，见[市场图标和预览图](#市场图标和预览图)。
-
-修改清单或图片后需要重新扫描；详情 Markdown 在下次打开详情时重新读取。图片经 `/plugin-assets/` 提供，需要 WebUI 登录。
+素材必须位于包内且加入 `files`，缺失或类型错误会记录警告并忽略。修改清单或图片后需重新扫描生效，详情 Markdown 在下次打开时重新读取；图片通过需登录的 `/plugin-assets/` 提供。安装前的市场预览字段见[市场图标和预览图](#市场图标和预览图)。
 
 #### 可用图标名
 
@@ -111,7 +105,7 @@ bell              book            book-open       bot         brain       calend
 cloud             code            cpu             database    dice-5      file-text   gamepad-2
 gift              globe           hand            heart       image       info        languages
 layout-dashboard  mail            message-square  messages-square  milk    music       network     puzzle
-radio             repeat          scroll-text     search      send        settings    shield-ban
+radio             repeat          scroll-text     search      send        server      settings    shield-ban
 sliders           smartphone      smile           sparkles    star        store       terminal
 timer             trophy          users           wrench      zap
 ```
@@ -136,9 +130,9 @@ schemastery
 @satorijs/protocol
 ```
 
-宿主将这些导入统一解析到自身副本。打入另一份 `Context`、`Service` 或元素运行时会破坏注入和对象身份，也可能被宿主拒绝。其它第三方依赖可打包，或声明在 `dependencies` 中供安装器安装。
+宿主会将上述共享包统一解析到自身副本，避免多份 `Context`、`Service` 或元素运行时冲突；其他第三方依赖可自行打包，或写在 `dependencies` 中由安装器安装。
 
-浏览器模块有另一组 `external`，见[打包、样式和文件边界](webui.md#打包样式和文件边界)。有独立前端构建时，将其命令加入插件的 `build` 脚本，避免只发布旧的 WebUI 产物。
+浏览器模块有另一组 `external`，见[打包、样式和文件边界](webui.md#打包样式和文件边界)。有独立前端构建时，将其加入插件的 `build` 脚本，避免发布旧的 WebUI 产物。
 
 ### 检查发布产物
 
@@ -150,47 +144,43 @@ npm run build
 npm pack --dry-run
 ```
 
-检查打包列表，确认后端和前端入口存在，`files` 包含实际使用的 `lib`、`webui`、`assets`、`docs`，且没有带入用户数据或凭证。
-
-发布前还应在干净目录验证完整产物，特别是 ESM 导入、动态模块、静态资源和浏览器子模块。开发机已经执行过依赖安装脚本，不代表市场安装后能直接运行；安装器的限制见[市场兼容性](#市场兼容性)。
+确认打包结果包含后端/前端入口以及 `files` 中声明的静态资源；由于市场不执行依赖的生命周期脚本，建议发布前在干净目录验证完整产物可直接运行（依赖规则见[市场兼容性](#市场兼容性)）。
 
 ## 发布
 
 ### 发布到 npm 和插件市场
 
-插件可作为 npm 包通过 `npm publish` 发布，公共 scoped 包需相应公开发布设置。模板里的 `luckylillia-plugin` keyword 可保留，但不是市场收录条件。
+通过 `npm publish` 将插件发布到 npm（公共 scoped 包需配置公开访问权限）。模板中的 `luckylillia-plugin` keyword 可保留，但不作为市场收录条件。
 
-默认市场从 npm 包 `@luckylillia-dev/market` 读取目录。要让插件出现在 Bot 的市场中：
+默认市场从 npm 包 `@luckylillia-dev/market` 读取目录。让插件出现在 Bot 市场中的步骤：
 
-1. 完成[产物检查](#检查发布产物)，将插件发布到 npm。
-2. 到 [LuckyLillia.Market](https://github.com/LuckyLilliaDev/LuckyLillia.Market) 创建「注册插件」Issue，提交 npm 包名并选择插件分类。分类选项与上文 `llbot.category` 的七个值一致；目录按登记选择保存 `category`，自动更新版本时保留，建议与包内声明保持一致。登记检查会从发布包读取 `llbot`、标题、简介、作者和公开 GitHub 仓库地址。
-3. 检查通过后生成登记 PR。维护者合并并发布目录包后，用户才能在 Bot 市场中搜索到插件。
+1. 完成[产物检查](#检查发布产物)，发布插件到 npm。
+2. 到 [LuckyLillia.Market](https://github.com/LuckyLilliaDev/LuckyLillia.Market) 提交「注册插件」Issue，填写 npm 包名并选择分类；自动检查会从发布包读取 `llbot`、标题、简介、作者和公开 GitHub 仓库地址。
+3. 检查通过后生成登记 PR，维护者合并并发布目录包后即可在市场中搜索到。
 
-目录的 `plugins.json` 统一保存展示信息和通过检查的精确版本，每个插件条目的 `version` 必须是完整版本号，不能填写 `latest` 或版本范围。Bot 不再读取旧的 `versions.json`。更新插件时也要推进目录版本；只发布新的 npm 版本不会让 Bot 提示更新。
+目录的 `plugins.json` 记录每个插件的展示信息和审核通过的精确版本（必须是完整版本号，不能写 `latest` 或范围）。发布新版本后需同步更新目录版本，Bot 才会提示更新。
 
 ### 市场图标和预览图
 
-市场目录中的 `icon` 和 `screenshots` 用于安装前浏览，都是可选字段，接受包内图片相对路径或 HTTP(S) 地址。`screenshots` 的格式与 `llbot.screenshots` 相同，支持路径或 `{ src, caption }` 对象组成的数组。
+市场目录中的 `icon` 和 `screenshots` 为可选字段，接受包内相对路径或 HTTP(S) URL，`screenshots` 格式与 `llbot.screenshots` 一致。登记时 `LuckyLillia.Market` 会原样保存包中的 `llbot.icon` 和 `llbot.screenshots`（填写 Issue 时需与 `package.json` 保持一致）。
 
-登记时，`LuckyLillia.Market` 将 npm 发布版本的 `llbot.icon`、`llbot.screenshots` 路径原样保存到目录。作者需在 `package.json.llbot.icon` 和注册 Issue 的 icon 栏填写一致的图标信息。
-
-使用包内图片时，目录只保存路径，不包含图片文件。Bot 按插件包名和目录的精确版本拼接 jsDelivr 地址，并对文件名各段编码，因此图片必须包含在对应 npm 版本的发布产物中。
-
-没有图片时可以省略字段，也可填写 `icon: ""`、`screenshots: []`。图标缺省或加载失败时显示默认图标；旧目录的 `examples` URL 数组仍兼容。
+使用包内图片时，目录只保存相对路径，Bot 会按包名和精确版本拼接 jsDelivr 地址读取，因此图片必须包含在对应 npm 版本的发布产物中。无图片时可省略字段，或设为 `icon: ""`、`screenshots: []`。
 
 ### 市场兼容性
 
 #### 目录与版本
 
-从市场目录安装时只用目录指定的精确版本，并校验 SDK 的 `peerDependencies`。目录版本需要更高 Bot 能力时会说明，不强行加载，也不回退 npm 历史版本。
+从市场安装时只安装目录锁定的精确版本，并校验 SDK 的 `peerDependencies`（不满足时中止安装，不回退历史版本）。市场主包及自动补装的插件依赖均需收录在配置的市场目录中，且包内含 `llbot` 清单；安装期间使用同一份目录快照。本地压缩包的主包不要求收录，见[从本地压缩包安装](#从本地压缩包安装)。
 
-从目录安装的插件和自动补装的插件依赖，都必须位于用户配置的市场目录中，且包内有 `llbot` 清单。只有 npm 下载地址不能绕过目录。安装期间使用同一份目录快照；界面提交的版本与刷新后的目录不一致时，需要刷新后重新操作。本地压缩包的主包不要求收录，见下面的「从本地压缩包安装」。
+#### npm 源、镜像与 GitHub 来源
 
-#### npm 源与镜像
+「插件市场」设置区分主源、下载候选源和 GitHub 镜像：
 
-「插件市场」设置中的 npm 源默认是 `https://registry.npmmirror.com`，备用镜像源默认是 `https://registry.npmjs.org`，可以添加多个。读取目录、插件和依赖时先用 npm 源，连不上、出错或还没同步到需要的版本时按顺序改用备用镜像源；连不上的源 5 分钟内排到最后再试。下载的文件始终按包元数据中的完整性校验值核对，不同镜像不能替换包内容。
+- **主源（`registry`）**：默认是 `https://registry.npmjs.org`。查询插件目录、检查更新时优先询问主源，避免镜像同步延迟；主源连不上时再并发询问健康镜像源，采用 `latest` 版本最新的结果。
+- **下载候选源（`mirrors`）**：默认包含 `https://registry.npmmirror.com`、`https://mirrors.huaweicloud.com/repository/npm`、`https://mirrors.cloud.tencent.com/npm` 以及 LuckyLillia CNB 制品库（`https://npm.cnb.cool/luckylillia/i/-/packages`）。安装插件和依赖时按顺序优先从候选源查找并下载所需版本，都没有才回退主源；自定义列表时需保留 CNB 源，才能安装仅在 CNB 发布的包。连不上的源 5 分钟内排到最后再试。
+- **GitHub 下载源与镜像（`githubMirrors`）**：目录条目若声明了 `github` 来源（包含 `tag`、`asset` 和 SHA-512 `integrity`），当 npm 源未提供该版本压缩包或下载失败时，会回退到 GitHub Release 下载；默认先按顺序尝试 GitHub 镜像前缀（`https://gh-proxy.com/`、`https://ghfast.top/`、`https://eo.gh-proxy.cn/github/`），最后直连 GitHub，留空则仅直连。
 
-发布新版本后，镜像通常要几分钟才能同步。只要备用镜像源中有 npm 官方源，用户在镜像同步前也能安装或更新到目录指定的版本。
+所有下载的压缩包都会按元数据或目录中的完整性校验值（`integrity` / `shasum`）核对，不同镜像不能替换包内容。
 
 #### 插件包依赖
 
@@ -201,18 +191,17 @@ npm pack --dry-run
 - 先复用已扫描到且版本兼容的插件包，包括本地开发的目录联接，并递归检查它们声明的依赖。
 - 缺少的包必须能在配置的市场目录中按完整包名找到；目录指定的精确版本必须同时满足依赖范围和宿主 SDK。不会下载未收录版本或回退 npm 历史版本。
 - 目录缺包、目录版本不满足依赖范围、已安装版本不匹配、循环依赖或版本要求冲突，都会中止安装。安装器不会为满足依赖自动替换已有插件。
-- 插件依赖与消费者安装在插件根目录下的同一层，作为独立插件管理。新安装的条目保持停用，用户需要分别信任、启用和配置。
-
-`peerDependencies` 保留 SDK 和插件 API 的兼容声明，本身不触发市场安装。普通 npm 库应写在包顶层 `dependencies`，不能用它代替 `llbot.dependencies`。
+- 插件依赖与消费者安装在插件根目录下的同一层，作为独立插件管理。从市场在线安装的新插件及其补装的在线依赖会自动信任并启用（已存在旧条目时保留原状态）。
 
 #### 普通 npm 依赖与安装脚本
 
 | 声明 | 市场的处理方式 |
 |---|---|
-| `dependencies` | 安装到插件自己的依赖树 |
-| `optionalDependencies` | 不适合当前系统或安装失败时可跳过 |
+| `dependencies` | 安装到插件自己的 `node_modules` |
+| `peerDependencies`（非可选） | 跳过宿主共享包和 `llbot.dependencies` 中列出的插件；其余自动安装到插件依赖树。若只为可选插件的类型声明 `peerDependencies`，需同时在 `peerDependenciesMeta` 中设 `optional: true` |
+| `optionalDependencies` | 按当前系统的 `os`/`cpu`/`libc` 匹配；不适用或安装失败时可跳过 |
 | `bundleDependencies` | 使用包内已有内容 |
-| SDK、cordis 等共享包 | 使用宿主提供的副本，不安装第二份替代运行时 |
+| SDK、`cordis` 等共享包 | 使用宿主提供的副本，不安装第二份替代运行时 |
 
 普通 npm 依赖只支持 npm 源版本和 npm 别名，不支持 Git、本地路径或任意 URL。用于本地开发的 `file:` 依赖不能变成发布包的运行时依赖。
 
@@ -220,34 +209,27 @@ npm pack --dry-run
 
 #### 更新与卸载
 
-只有目录版本高于已装版本且兼容时，市场才提供更新；本地开发链接不由市场更新。更新会替换整个插件包，并重载已启用的条目。
-
-用户点击卡片上的「更新」才会安装新版本，不会自动更新。
-
-Bot 随附的官方内置插件也有独立的 npm 包名和版本，参与同一套检查更新。它们更新后需要重启 Bot，界面显示已下载版本及当前运行版本；原有条目和配置保留，不能卸载或用本地压缩包覆盖。普通插件不应使用内置包的保留名称或声明 `llbot.builtin`。NTQQ、OneBot 11 和 Milky 是普通插件，走正常的安装、更新、重载和卸载流程。
-
-插件从目录移除后，已安装的包会保留，卡片不再显示不在市场目录中的常规提示；兼容性问题、请求失败和更新未加载等实际错误仍保留。点击卸载会打开独立确认弹框，默认勾选「保留配置」；确认后删除插件文件并从已安装列表移除全部条目。保留时，重新安装会恢复各条目的配置和生效范围，全部保持停用，启用需重新信任；取消勾选则删除配置。两种选择都会清除信任、消息处理顺序和界面布局偏好，保留插件数据目录；取消弹框不发卸载请求。
+- **手动更新**：目录版本高于已装版本且兼容时提示更新（本地开发链接不参与市场更新）；点击「更新」会替换插件包并重载已启用的条目。
+- **官方内置插件**：随附内置插件拥有独立的 npm 包名和版本，参与同一套检查更新；更新后需重启 Bot（界面同时显示已下载版本与当前运行版本），不可卸载或用本地包覆盖。普通插件不要使用内置包保留名或声明 `llbot.builtin`。NTQQ、OneBot 11 和 Milky 均为普通插件。
+- **下架与卸载**：插件从目录移除后已安装包保留。点击卸载会弹出确认弹窗，默认勾选「保留配置」：
+  - 勾选「保留配置」：删除插件文件并移除条目，重装后恢复各条目配置与生效范围（恢复条目保持停用，手动启用需重新信任）。
+  - 取消勾选：同时删除当前实例中该插件的配置。
+  - 两种方式都会清除信任、消息处理顺序和界面布局偏好，并**保留插件数据目录**。
 
 ### 从本地压缩包安装
 
-在 WebUI「插件」筛选栏右侧点击「本地安装」，直接在目录下方的上传区域选择或拖入电脑上的 ZIP、`.tgz` 或 `.tar.gz`，不需要切换标签。先构建插件，再用 `npm pack` 生成 npm 包（文件位于 `package/` 下），或把 `package.json`、构建产物和素材直接压成 ZIP；ZIP 顶层就是 `package.json`，不要再套一层文件夹。包内需有有效的 `name`、完整 `version`、`llbot` 和入口文件。
-
-选择或拖入文件后，在同一弹框勾选信任确认，再点击「安装插件」上传；无需打开第二层确认框。本地包不受市场收录和目录版本限制，但仍检查 SDK 兼容性并按上述规则处理依赖；缺少的插件依赖只能从市场目录补装。没有待补装的插件依赖时，不需要访问市场目录。支持随包提供 `bundleDependencies`，不执行安装脚本。
-
-同名包会替换市场管理目录里的旧版本，已启用的条目会尝试重载；开发目录和链接不被覆盖。新装插件默认停用，仍需在「已安装」中信任并启用。上传和解压都流式写入磁盘，不设固定的文件大小、解压总量或条目数上限；请确保 Bot 所在磁盘有足够空间容纳压缩包和解压后的文件。
+- **打包格式**：在 WebUI「插件」筛选栏右侧点击「本地安装」，选择或拖入 ZIP、`.tgz` 或 `.tar.gz`。可先构建再执行 `npm pack`（文件在 `package/` 下），或直接将 `package.json`、构建产物和素材压成 ZIP（顶层即 `package.json`，不要多套一层目录）。
+- **信任与依赖**：勾选信任确认后点击「安装插件」上传。本地包不受市场收录限制，但仍校验 SDK 兼容性；缺少的插件依赖从市场目录补装（无缺少插件依赖时不访问目录）。支持 `bundleDependencies`，不执行安装脚本。
+- **覆盖与启用**：同名包会替换市场管理目录中的旧版本并重载已启用条目（开发目录和链接不被覆盖）。新上传的本地包默认停用，安装完成后会自动弹出确认启用引导（顺带从市场补装的在线依赖会自动启用）。
+- **流式写入**：上传与解压均流式落盘，不设固定文件大小或条目数上限。
 
 ### 手动安装与脚手架
 
-手动安装时，将完整插件包放进 Bot 的插件目录（默认 `data/plugins/`，以「本地安装」弹框显示的实际绝对路径为准），允许一层 npm scope 目录。包中需要清单、构建产物和运行时依赖，不能只复制入口源码。点击目录旁的「扫描」，成功后清空全部筛选并返回「已安装」，再启用新插件；目录查询和扫描均不依赖市场插件。
+手动安装时，将完整插件包（包含清单、构建产物与运行时依赖）放进 Bot 的插件目录（默认 `data/plugins/`，以「本地安装」弹窗显示的路径为准，支持一层 npm scope 目录），点击目录旁的「扫描」即可进入确认启用引导；目录查询和扫描均不依赖市场插件。
 
-SDK 已发布，可在任意独立目录使用下面的命令创建插件：
+使用脚手架创建新插件见[独立目录开发](getting-started.md#独立目录开发推荐)。
 
-```sh
-npx -p @luckylillia-dev/plugin-sdk luckylillia-plugin create my-plugin
-cd my-plugin
-npm install
-npm test
-```
+## 部署与启动参数
 
 ### 启动时安装并启用插件
 
@@ -302,7 +284,7 @@ node llbot.js \
 
 ### 声明启动参数和环境变量
 
-`--plugin-config` 要写出插件名和字段路径。插件可以在 `llbot.launch` 里为配置字段声明更短的启动参数和环境变量，宿主启动时把它们的值写进配置，效果和对应的 `--plugin-config` 一样：
+`--plugin-config` 要写出插件名和字段路径。插件可以在 `llbot.launch`（类型定义需要 SDK `^1.1.0`）里为配置字段声明更短的启动参数和环境变量，宿主启动时把它们的值写进配置，效果和对应的 `--plugin-config` 一样：
 
 ```json
 "llbot": {
@@ -316,14 +298,14 @@ node llbot.js \
 
 这样 `--satori-port=5500`、`--satori-port 5500` 和环境变量 `SATORI_PORT=5500` 都会把 5500 写进 Satori 的 `port`。每项对应一个配置字段，`arg` 和 `env` 至少写一个。
 
-- `field` 是字段路径，写法和 `--plugin-config` 相同，`name[key=value]` 选中列表里第一个 `key` 为 `value` 的项，没有就新增一项。
-- `aliases` 是值的别名，例如让 `mac` 写成配置里的 `macos`，没列出的值原样写入；`set` 同时写入其他字段，例如顺带启用这条连接。
-- 和 `--plugin-config` 一样，写入的配置会保存，插件会被信任并启用。
-- 先应用环境变量，再按命令行顺序应用参数，最后应用 `--plugin-config`，同一字段以后写的为准。值为空的环境变量当作没设置，方便 Compose 里留空。
-- 只认已安装插件的声明：插件还没装时，这些参数和变量没有效果，要另外加 `--plugin <包名>`。这样插件装好后，宿主会读取它的声明、写好配置再启用，第一次启动就生效。
-- 参数名只能是 `--` 加小写字母、数字和 `-`，不能和 `--plugin*`、`--instance`、`--webui-port` 等宿主参数重名；变量名只能是大写字母、数字和 `_`，不能用 `LLBOT_`、`NODE_`、`NPM_` 开头，也不能是 `PATH`、`HOME` 等系统变量。不符合的声明会被忽略并在日志里警告。
-- 两个插件声明了同一个名字时只警告；真正用到这个名字时，启动会报错退出。
-- 名字以 `-token`、`-secret`、`-password`、`-key` 结尾的参数，启动日志里的值显示为 `***`。
+- `field` 是字段路径，写法与 `--plugin-config` 相同，`name[key=value]` 选中列表中第一个 `key` 为 `value` 的项，不存在时自动新增。
+- `aliases` 定义值的别名（例如将 `mac` 映射为 `macos`，未列出的值原样写入）；`set` 可顺带写入其他关联字段（例如同时启用该连接）。
+- 写入的配置会持久化保存，对应插件会自动信任并启用。
+- 优先级从低到高依次为：环境变量 → 命令行声明参数 → `--plugin-config`（后者覆盖前者）。空字符串环境变量视为未设置，便于 Docker Compose 留空占位。
+- 仅识别已安装插件的声明；插件尚未安装时需同时传入 `--plugin <包名>`，安装完成后宿主会读取声明、写入配置再启用。
+- 参数名格式为 `--` 加小写字母、数字和 `-`（不可与 `--plugin*`、`--instance`、`--webui-port` 等宿主参数冲突）；环境变量名格式为大写字母、数字和 `_`（不可使用 `LLBOT_`、`NODE_`、`NPM_` 前缀及 `PATH`、`HOME` 等系统变量）。非法声明会被忽略并记录警告。
+- 不同插件声明重名时仅记录警告，实际使用该参数或变量时启动会报错退出。
+- 以 `-token`、`-secret`、`-password`、`-key` 结尾的参数值在启动日志中自动脱敏为 `***`。
 
 内置和官方插件声明的名字：
 
