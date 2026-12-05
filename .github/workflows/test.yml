@@ -22,14 +22,15 @@ jobs:
       - name: Install dependencies
         run: |
           corepack enable
-          yarn install --no-immutable
-          cd src/plugin/internal/service/webui/FE && npm install
+          yarn install --immutable
 
-      - name: Run unit tests
-        run: npm run test:unit
+      - name: Type check
+        run: |
+          yarn check
+          yarn check:webui
 
-      - name: Run WebUI tests
-        run: npm run test:webui
+      - name: Run unit & WebUI tests
+        run: yarn test
 
   e2e-test:
     name: NTQQ / OneBot Host Integration
@@ -81,10 +82,8 @@ jobs:
       - name: Install and build Bot host
         run: |
           corepack enable
-          yarn install --no-immutable
-          npm install --prefix src/plugin/internal/service/webui/FE
-          npm run build
-          npm run build-webui
+          yarn install --immutable
+          yarn build
 
       - name: Build plugin sources and prepare isolated fixtures
         run: bash script/native-e2e.sh prepare

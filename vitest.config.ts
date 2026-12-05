@@ -1,5 +1,8 @@
 import { defineConfig } from 'vitest/config'
+import { createRequire } from 'node:module'
 import path from 'node:path'
+
+const requireFe = createRequire(path.resolve(import.meta.dirname, 'src/plugin/internal/service/webui/FE/package.json'))
 
 export default defineConfig({
   resolve: {
@@ -7,11 +10,11 @@ export default defineConfig({
       '@': path.resolve(import.meta.dirname, 'src'),
       '@shared': path.resolve(import.meta.dirname, 'src/common'),
       'qrcode': path.resolve(import.meta.dirname, 'node_modules/qrcode/lib/server.js'),
-      // Builtin plugins' WebUI (src/plugin/internal/*/*/client) gets its packages from the WebUI's node_modules, as in that Vite build
-      'zustand': path.resolve(import.meta.dirname, 'src/plugin/internal/service/webui/FE/node_modules/zustand'),
+      // Builtin plugins' WebUI (src/plugin/internal/*/*/client) resolves shared packages through the FE workspace
+      'zustand': path.dirname(requireFe.resolve('zustand/package.json')),
       // For tests rendering WebUI components to a string, with the React those components import
-      'react': path.resolve(import.meta.dirname, 'src/plugin/internal/service/webui/FE/node_modules/react'),
-      'react-dom/server': path.resolve(import.meta.dirname, 'src/plugin/internal/service/webui/FE/node_modules/react-dom/server.node.js'),
+      'react': path.dirname(requireFe.resolve('react/package.json')),
+      'react-dom/server': requireFe.resolve('react-dom/server.node'),
     },
   },
   test: {

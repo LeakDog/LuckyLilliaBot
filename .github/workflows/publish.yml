@@ -47,16 +47,12 @@ jobs:
 
       - name: Install dependencies
         run: |
-          export ELECTRON_SKIP_BINARY_DOWNLOAD=1
           corepack enable
-          yarn install --no-immutable
-          cd src/plugin/internal/service/webui/FE
-          npm install
+          yarn install --immutable
 
       - name: Build
         run: |
           yarn build
-          yarn build-webui
 
       - name: Compress dist
         run: |

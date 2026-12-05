@@ -1,32 +1,26 @@
 FROM node:24-bookworm-slim AS builder
 
-ARG BUILD_PROXY=http://192.168.1.101:7890
+ARG BUILD_PROXY=""
 
 WORKDIR /app
 
-RUN corepack enable && corepack prepare yarn@4.12.0 --activate
+RUN corepack enable && corepack prepare yarn@4.18.0 --activate
 
 COPY package.json yarn.lock .yarnrc.yml ./
-COPY .yarn .yarn
-# FE package.json 必须在 yarn install 前就位: 根 postinstall 会 npm --prefix src/plugin/internal/service/webui/FE install, 缺目录 -> exit 254
+COPY packages/plugin-sdk/package.json packages/plugin-sdk/
 COPY src/plugin/internal/service/webui/FE/package.json src/plugin/internal/service/webui/FE/
 
 RUN export http_proxy="$BUILD_PROXY" https_proxy="$BUILD_PROXY" HTTP_PROXY="$BUILD_PROXY" HTTPS_PROXY="$BUILD_PROXY"; \
-    yarn install --immutable
-
-RUN export http_proxy="$BUILD_PROXY" https_proxy="$BUILD_PROXY" HTTP_PROXY="$BUILD_PROXY" HTTPS_PROXY="$BUILD_PROXY"; \
-    cd src/plugin/internal/service/webui/FE && npm install
+    YARN_ENABLE_SCRIPTS=0 yarn install --immutable
 
 COPY . .
-
-RUN yarn build-webui
 
 RUN yarn build
 
 
 FROM node:24-alpine AS production
 
-ARG BUILD_PROXY=http://192.168.1.101:7890
+ARG BUILD_PROXY=""
 
 RUN set -eux; \
     export http_proxy="$BUILD_PROXY" https_proxy="$BUILD_PROXY"; \

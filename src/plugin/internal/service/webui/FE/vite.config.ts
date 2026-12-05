@@ -48,7 +48,7 @@ function pluginSharedShims(): Plugin {
   }
 }
 
-const backend = `http://127.0.0.1:${process.env.WEBUI_PORT || 3080}`
+const backend = `http://127.0.0.1:${process.env.WEBUI_PORT || 3081}`
 
 export default defineConfig({
   // Relative: under the instance manager's gateway the page is served at /i/<instance>/ (routes are in the hash)
@@ -60,7 +60,7 @@ export default defineConfig({
   plugins: [react(), pluginSharedShims()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(__dirname, '.'),
       '@shared': path.resolve(__dirname, '../../../../../common'),
       // Builtin plugins' WebUI (`client/` next to their code, see plugin-host/builtins.ts) is bundled, so its SDK
       // imports go straight to the runtime instead of through the import map

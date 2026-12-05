@@ -35,8 +35,8 @@
             "skipFiles": [
                 "<node_internals>/**"
             ],
-            "runtimeExecutable": "npm",
-            "runtimeArgs": ["--prefix", "src/plugin/internal/service/webui/FE", "run", "dev", "--", "--host", "0.0.0.0"],
+            "runtimeExecutable": "yarn",
+            "runtimeArgs": ["workspace", "llbot-webui", "dev", "--host", "0.0.0.0"],
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "env": {
