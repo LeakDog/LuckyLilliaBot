@@ -1,14 +1,17 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { FileUp, FolderOpen, FolderSearch, Loader2, X } from 'lucide-react'
+import { ExternalLink, FileUp, FolderOpen, FolderSearch, Loader2, X } from 'lucide-react'
 import { SlotOutlet } from '../../plugin-host/views'
 import { getPluginDirectories } from '../../utils/pluginApi'
+
+const MARKET_REPO_URL = 'https://github.com/LuckyLilliaDev/LuckyLillia.Market'
 
 export interface LocalInstalledPlugin {
   name: string
   title?: string
   version?: string
   updated?: boolean
+  entries?: string[]
 }
 
 interface Props {
@@ -70,11 +73,23 @@ const LocalInstallDialog: React.FC<Props> = ({ scanning, busy, onScan, onClose, 
                 </div>)}
               </div>
             ) : <p className="text-xs text-theme-muted">尚未配置插件目录</p>}
-            <p className="text-xs text-theme-muted leading-relaxed">也可以将解压后的插件放入目录，再点击扫描。每个插件放在独立文件夹内，新插件默认停用。</p>
+            <p className="text-xs text-theme-muted leading-relaxed">也可以将解压后的插件放入目录，再点击扫描。每个插件放在独立文件夹内，扫描到的新插件会提示确认启用。</p>
           </div>
           <SlotOutlet name="plugins.install" props={{ onInstalled, disabled: scanning }}>
             <p className="text-sm text-theme-secondary">启用「插件市场」后可上传插件包。</p>
           </SlotOutlet>
+        </div>
+        <div className="px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 hairline-t">
+          <p className="text-xs text-theme-muted">开发了自己的插件？可提交收录到插件市场。</p>
+          <a
+            href={MARKET_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-glass inline-flex shrink-0 items-center gap-1.5 text-xs sm:text-sm"
+          >
+            发布插件
+            <ExternalLink size={14} />
+          </a>
         </div>
       </div>
     </dialog>, document.body,

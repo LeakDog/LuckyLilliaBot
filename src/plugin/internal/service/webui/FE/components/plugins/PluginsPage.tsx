@@ -18,6 +18,7 @@ import { filterPluginItems, isInstalled, itemCategory, itemName, mergePluginItem
 import PluginConfigDialog from './PluginConfigDialog'
 import PluginDetailsDialog from './PluginDetailsDialog'
 import LocalInstallDialog, { type LocalInstalledPlugin } from './LocalInstallDialog'
+import { catalogInstallToast, planLocalInstallAction, requiresTrustPrompt, selectScannedEnableTargets } from './postInstall'
 import TrustDialog from './TrustDialog'
 
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e)
@@ -26,6 +27,11 @@ const LIST_PAGE_SIZE = 24
 const VIEW_KEY = 'llbot-plugins-browser'
 const LAYOUT_KEY = 'llbot-plugins-layout'
 type ListLayout = 'card' | 'list'
+interface TrustPrompt {
+  plugin: PluginStatus
+  go: () => Promise<void>
+  onCancel?: () => void
+}
 interface View extends PluginFilters { mode: string; page: number }
 const DEFAULT_VIEW: View = { mode: 'list', installation: 'all', category: 'all', status: 'all', origin: 'all', search: '', updatesOnly: false, page: 1 }
 function loadView(): View {
@@ -60,7 +66,8 @@ const PluginsPage: React.FC = () => {
   const [editing, setEditing] = useState<PluginStatus | null>(null)
   const [detailsOf, setDetailsOf] = useState<PluginDetailsSource | null>(null)
   const closeDetails = useCallback(() => setDetailsOf(null), [])
-  const [trusting, setTrusting] = useState<{ plugin: PluginStatus; go: () => Promise<void> } | null>(null)
+  const [trustQueue, setTrustQueue] = useState<TrustPrompt[]>([])
+  const trusting = trustQueue[0] ?? null
   const [view, setView] = useState<View>(loadView)
   const [layout, setLayout] = useState<ListLayout>(loadLayout)
   const cardRefs = useRef(new Map<string, HTMLDivElement>())
@@ -150,12 +157,16 @@ const PluginsPage: React.FC = () => {
     try { await task() } catch (e) { showToast(errorText(e), 'error') }
     finally { setBusy(previous => { const next = new Set(previous); next.delete(id); return next }) }
   }
-  const trustFirst = (plugin: PluginStatus, run: (trust: boolean) => Promise<void>) => {
+  const enqueueTrust = (prompt: TrustPrompt) => setTrustQueue(previous => (
+    previous.some(item => item.plugin.id === prompt.plugin.id) ? previous : [...previous, prompt]
+  ))
+  const shiftTrust = () => setTrustQueue(previous => previous.slice(1))
+  const trustFirst = (plugin: PluginStatus, run: (trust: boolean) => Promise<void>, onCancel?: () => void) => {
     const go = () => withBusy(plugin.id, () => run(true))
-    if (!plugin.builtin && plugin.trusted === false) return setTrusting({ plugin, go })
+    if (requiresTrustPrompt(plugin)) return enqueueTrust({ plugin, go, onCancel })
     return withBusy(plugin.id, () => run(false).catch(e => {
       if (!(e instanceof TrustRequiredError)) throw e
-      setTrusting({ plugin, go })
+      enqueueTrust({ plugin, go, onCancel })
     }))
   }
   const toggle = (plugin: PluginStatus, enabled: boolean) => {
@@ -194,12 +205,21 @@ const PluginsPage: React.FC = () => {
       for (const source of catalog.sources) source.state.refresh()
       setInstallingLocal(false)
       update({ installation: 'installed', search: '', category: 'all', status: 'all', origin: 'all', updatesOnly: false })
+      const toEnable = selectScannedEnableTargets(usePluginList.getState().plugins ?? [], added)
       showToast(
         parts.length ? `扫描完成：${parts.join('，')}` : '扫描完成，没有变化',
         'success',
         added.length ? 8000 : 3000,
         added.length ? { label: '定位到插件', onClick: () => jumpToPlugin(added[0]) } : undefined,
       )
+      for (const plugin of toEnable) {
+        const label = pluginTitle(plugin)
+        void trustFirst(plugin, async (trust) => {
+          const status = await usePluginList.getState().setEnabled(plugin.id, true, trust)
+          if (status.state === 'failed') showToast(`启用「${label}」后运行出错：${status.error ?? '未知错误'}`, 'error')
+          else showToast(`已启用「${label}」`, 'success')
+        })
+      }
     } catch (e) { showToast(`扫描失败：${errorText(e)}`, 'error') }
     finally { setScanning(false) }
   }
@@ -226,13 +246,8 @@ const PluginsPage: React.FC = () => {
       if (!await source.state.install(entry.name, entry.version)) return
       await refresh()
       setItemOrder([])
-      const label = entry.title || entry.name
-      showToast(
-        `${reinstall ? '已重新安装' : '已安装'}「${label}」${reinstall ? '' : '（默认未启用）'}`,
-        'success',
-        8000,
-        { label: '定位到插件', onClick: () => jumpToPlugin(entry.name) },
-      )
+      const toast = catalogInstallToast(usePluginList.getState().plugins ?? [], entry, reinstall)
+      showToast(toast.message, toast.type, 8000, { label: '定位到插件', onClick: () => jumpToPlugin(toast.jumpName) })
     } catch (e) { showToast(errorText(e), 'error') }
   }
   const handleLocalInstalled = (installed?: LocalInstalledPlugin) => {
@@ -240,16 +255,27 @@ const PluginsPage: React.FC = () => {
     void refresh().then(() => {
       setItemOrder([])
       if (!installed) return
-      const label = installed.title || installed.name
-      showToast(
-        installed.updated
-          ? `已更新「${label}」${installed.version ? `至 v${installed.version}` : ''}`
-          : `已安装「${label}」（默认未启用）`,
-        'success',
-        8000,
-        { label: '定位到插件', onClick: () => jumpToPlugin(installed.name) },
+      const plan = planLocalInstallAction(usePluginList.getState().plugins ?? [], installed)
+      if (plan.kind === 'toast') {
+        showToast(plan.toast.message, plan.toast.type, 8000, { label: '定位到插件', onClick: () => jumpToPlugin(plan.toast.jumpName) })
+        return
+      }
+      const action = { label: '定位到插件', onClick: () => jumpToPlugin(plan.jumpName) }
+      void trustFirst(
+        plan.plugin,
+        async (trust) => {
+          const status = await usePluginList.getState().setEnabled(plan.plugin.id, true, trust)
+          if (status.state === 'failed') {
+            showToast(`已安装「${plan.label}」，但启用后运行出错：${status.error ?? '未知错误'}`, 'error', 8000, action)
+          } else {
+            showToast(`已安装并启用「${plan.label}」`, 'success', 8000, action)
+          }
+        },
+        () => {
+          showToast(`已安装「${plan.label}」（暂未启用）`, 'success', 8000, action)
+        },
       )
-    })
+    }).catch(e => showToast(errorText(e), 'error'))
   }
   const card = (item: PluginListItem) => {
     const { plugin, source, packageStatus, catalog: entry, updateInfo } = item
@@ -402,7 +428,20 @@ const PluginsPage: React.FC = () => {
         </>
       )}
       {installingLocal && <LocalInstallDialog scanning={scanning} busy={packageBusy} onScan={scan} onClose={() => setInstallingLocal(false)} onInstalled={handleLocalInstalled} />}
-      {trusting && <TrustDialog plugin={trusting.plugin} onCancel={() => setTrusting(null)} onConfirm={() => { setTrusting(null); void trusting.go() }} />}
+      {trusting && (
+        <TrustDialog
+          key={trusting.plugin.id}
+          plugin={trusting.plugin}
+          onCancel={() => {
+            shiftTrust()
+            trusting.onCancel?.()
+          }}
+          onConfirm={() => {
+            shiftTrust()
+            void trusting.go()
+          }}
+        />
+      )}
       {detailsOf && <PluginDetailsDialog source={detailsOf} onClose={closeDetails} />}
       {editing && <PluginConfigDialog plugin={editing} plugins={plugins ?? []} removable={(countByName.get(editing.name) ?? 0) > 1} onClose={() => setEditing(null)} />}
     </div>

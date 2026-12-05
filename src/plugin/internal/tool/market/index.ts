@@ -51,10 +51,12 @@ export interface InstallOutcome extends InstallResult {
   instances?: SharedPackageResult[]
   title?: string
   previous?: string
-  /** The package's entries; a first install has one, switched off */
+  /** The package's entries; newly catalog-installed packages are enabled automatically. */
   entries: string[]
   /** How the running entries took the new version */
   reload?: ReloadResult | { status: 'failed'; reason: string }
+  /** Auto-enable result for newly catalog-installed packages. */
+  enable?: { status: 'enabled' | 'failed'; state?: PluginStatus['state']; error?: string }
   /** Other plugin packages installed first, in dependency order. Reused packages are not included. */
   dependencies?: InstallOutcome[]
 }
@@ -152,13 +154,18 @@ export class Market {
     this.emitProgress(true)
   }
 
-  private trackTask<T>(key: string, run: (report: (progress: MarketTaskProgress) => void) => Promise<T>): Promise<T> {
+  private trackTask<T>(
+    key: string,
+    run: (report: (progress: MarketTaskProgress) => void) => Promise<T>,
+    after?: (result: T, report: (progress: MarketTaskProgress) => void) => Promise<T>,
+  ): Promise<T> {
     const queued = this.serialPending > 0
+    const report = (progress: MarketTaskProgress) => this.setTaskProgress(key, progress)
     this.setTaskProgress(key, queued ? { phase: 'queued', detail: '排队中…' } : { phase: 'planning', detail: '正在准备…' }, true)
     return this.serial(async () => {
       this.setTaskProgress(key, { phase: 'planning', detail: '正在解析插件信息…' }, true)
-      return run(progress => this.setTaskProgress(key, progress))
-    }).finally(() => {
+      return run(report)
+    }).then(result => after ? after(result, report) : result).finally(() => {
       this.clearTaskProgress(key)
     })
   }
@@ -279,23 +286,31 @@ export class Market {
 
   /** Only the catalog's exact version is installable. One install or removal at a time. */
   install(name: string, version?: string): Promise<InstallOutcome> {
-    return this.trackTask(name, report => this.installCatalog(name, version, report))
+    return this.trackTask(
+      name,
+      report => this.installCatalog(name, version, report),
+      (outcome, report) => this.enableOnlineInstalled(outcome, report, true),
+    )
   }
 
   /** A manual update must still refer to the installed and target versions the user saw. */
   update(name: string, version: string, currentVersion: string): Promise<InstallOutcome> {
-    return this.trackTask(name, async report => {
-      this.assertManageable(name)
-      const installed = this.installedPackages().find(pkg => pkg.name === currentPackageName(name))
-      if (!installed) throw new MarketError(`${name} is no longer installed; refresh the plugin market`, 409)
-      if (installed.version !== currentVersion) {
-        throw new MarketError(`${name} is now ${installed.version}, not ${currentVersion}; refresh the plugin market`, 409)
-      }
-      if (!newer(version, installed.version)) {
-        throw new MarketError(`${name}@${version} is not newer than installed version ${installed.version}`, 409)
-      }
-      return this.installCatalog(name, version, report)
-    })
+    return this.trackTask(
+      name,
+      async report => {
+        this.assertManageable(name)
+        const installed = this.installedPackages().find(pkg => pkg.name === currentPackageName(name))
+        if (!installed) throw new MarketError(`${name} is no longer installed; refresh the plugin market`, 409)
+        if (installed.version !== currentVersion) {
+          throw new MarketError(`${name} is now ${installed.version}, not ${currentVersion}; refresh the plugin market`, 409)
+        }
+        if (!newer(version, installed.version)) {
+          throw new MarketError(`${name}@${version} is not newer than installed version ${installed.version}`, 409)
+        }
+        return this.installCatalog(name, version, report)
+      },
+      (outcome, report) => this.enableOnlineInstalled(outcome, report, false),
+    )
   }
 
   private async installCatalog(name: string, version?: string, onProgress?: (progress: InstallProgress) => void): Promise<InstallOutcome> {
@@ -357,22 +372,77 @@ export class Market {
 
   /** Local uploads need no catalog approval; missing plugin dependencies still come from its pinned versions. */
   installLocal(archive: string, filename: string): Promise<InstallOutcome> {
-    return this.trackTask(':local', async report => {
-      await mkdir(this.installer.root, { recursive: true })
-      const directory = await mkdtemp(path.join(this.installer.root, '.market-local-'))
-      try {
-        report({ phase: 'planning', detail: '正在校验本地压缩包…' })
-        const source = await readLocalPackage(archive, filename, directory)
-        const { name, version } = source.manifest
-        if (this.builtin(name)) throw new MarketError('内置插件只能从插件市场更新，不能用本地包覆盖', 409)
-        this.assertManageable(name)
-        const problem = this.incompatibility(source.manifest)
-        if (problem) throw new MarketError(`${name}@${version} cannot run on this bot: ${problem}`, 409)
-        return await this.installPlan(await this.planPlugins(this.planned(source, name)), report)
-      } finally {
-        await rm(directory, { recursive: true, force: true })
+    return this.trackTask(
+      ':local',
+      async report => {
+        await mkdir(this.installer.root, { recursive: true })
+        const directory = await mkdtemp(path.join(this.installer.root, '.market-local-'))
+        try {
+          report({ phase: 'planning', detail: '正在校验本地压缩包…' })
+          const source = await readLocalPackage(archive, filename, directory)
+          const { name, version } = source.manifest
+          if (this.builtin(name)) throw new MarketError('内置插件只能从插件市场更新，不能用本地包覆盖', 409)
+          this.assertManageable(name)
+          const problem = this.incompatibility(source.manifest)
+          if (problem) throw new MarketError(`${name}@${version} cannot run on this bot: ${problem}`, 409)
+          return await this.installPlan(await this.planPlugins(this.planned(source, name)), report)
+        } finally {
+          await rm(directory, { recursive: true, force: true })
+        }
+      },
+      // Online catalog dependencies pulled in for a local package are enabled automatically,
+      // while the local package itself remains untrusted until the user confirms enabling it.
+      (outcome, report) => this.enableOnlineInstalled(outcome, report, false),
+    )
+  }
+
+  private async enableOnlineInstalled(
+    outcome: InstallOutcome,
+    report: (progress: MarketTaskProgress) => void,
+    includeMain: boolean,
+  ): Promise<InstallOutcome> {
+    for (const dep of outcome.dependencies ?? []) {
+      if (this.builtin(dep.name) || dep.previous) continue
+      report({ phase: 'installing', detail: `正在启用依赖 ${dep.name}…` })
+      await this.enableOnlinePackage(dep)
+    }
+    if (includeMain && !this.builtin(outcome.name) && !outcome.previous) {
+      report({ phase: 'installing', detail: '正在启用插件…' })
+      await this.enableOnlinePackage(outcome)
+    }
+    return outcome
+  }
+
+  /** Online catalog installs trust and enable newly installed packages on this instance without prompting. */
+  private async enableOnlinePackage(target: InstallOutcome): Promise<void> {
+    if (this.builtin(target.name) || target.previous) return
+    const canonical = currentPackageName(target.name)
+    const entries = this.ctx.plugins.list().filter(entry => entry.name === canonical)
+    if (!entries.length) return
+    const enabled = entries.filter(entry => !entry.disabled)
+    if (enabled.length) {
+      for (const entry of enabled) {
+        if (entry.trusted !== false) continue
+        try {
+          await this.ctx.plugins.enable(entry.id, { trust: true })
+        } catch (error) {
+          this.ctx.logger('market').warn(`failed to trust restored ${target.name}: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
-    })
+      return
+    }
+    try {
+      const status = await this.ctx.plugins.enable(entries[0].id, { trust: true })
+      if (status.state === 'failed' || status.state === 'incompatible') {
+        target.enable = { status: 'failed', state: status.state, error: status.error ?? '插件启动失败' }
+      } else {
+        target.enable = { status: 'enabled', state: status.state }
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      this.ctx.logger('market').warn(`failed to enable installed ${target.name}: ${reason}`)
+      target.enable = { status: 'failed', error: reason }
+    }
   }
 
   private async installPlan(plan: PlannedPlugin[], onProgress?: (progress: InstallProgress) => void): Promise<InstallOutcome> {
@@ -562,7 +632,8 @@ export class Market {
       }
     }
     this.ctx.logger('market').info(`installed ${name}@${chosen.version}${previous ? ` (was ${previous})` : ''}`)
-    const entries = this.ctx.plugins.list().filter(status => status.name === name)
+    const canonical = currentPackageName(name)
+    const entries = this.ctx.plugins.list().filter(status => status.name === canonical)
     const outcome: InstallOutcome = { ...result, previous, instances, title: entryTitle(entries[0]), entries: entries.map(entry => entry.id) }
     const failed = instances.filter(item => item.status === 'failed')
     if (failed.length) outcome.reload = { status: 'failed', reason: failed.map(item => `${item.instance}: ${item.reason}`).join('; ') }

@@ -150,7 +150,7 @@ const LocalInstallPanel: React.FC<Props> = ({ busy, disabled, progress, error, o
             </div>
           )}
         </>
-      ) : <p className="text-xs text-theme-muted">ZIP 顶层需有 package.json；.tgz / .tar.gz 可使用 npm pack 打包。新装插件默认停用。</p>}
+      ) : <p className="text-xs text-theme-muted">ZIP 顶层需有 package.json；.tgz / .tar.gz 可使用 npm pack 打包。新装插件会在安装后提示确认启用。</p>}
     </div>
   )
 }

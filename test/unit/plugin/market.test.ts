@@ -1016,6 +1016,7 @@ describe('the market', () => {
   it('does not double reload a peer that also enables development HMR', async () => {
     publishPlugin(PLUGIN, {}, '1.0.0', { files: { 'index.js': coordinatedCode('old') } })
     await market.install(PLUGIN)
+    await ctx.plugins.disable(status()!.id)
     const peer = await peerInstance('hmr-instance', { hmr: true })
     await peer.ctx.plugins.enable(peer.ctx.plugins.list().find(entry => entry.name === PLUGIN)!.id, { trust: true })
     publishPlugin(PLUGIN, {}, '1.1.0', { files: { 'index.js': coordinatedCode('new') } })
@@ -1034,7 +1035,7 @@ describe('the market', () => {
         })
       }
     ` } })
-    await market.install(PLUGIN)
+    await market.ensureRequested(PLUGIN)
     const peer = await peerInstance('stopped-instance')
     const other = peer.ctx.plugins.list().find(entry => entry.name === PLUGIN)!
     await peer.ctx.plugins.enable(other.id, { trust: true })
@@ -1360,8 +1361,11 @@ describe('the market', () => {
     const outcome = await installLocal(zip(localFiles({
       name: PLUGIN, version: '4.0.0', llbot: { dependencies: { [provider]: '^1.0.0' } }, dependencies: { [provider]: '^1.0.0' },
     })), 'p.zip')
-    expect(outcome.dependencies).toEqual([expect.objectContaining({ name: provider, version: '1.0.0' })])
-    expect(ctx.plugins.list().find(entry => entry.name === provider)?.disabled).toBe(true)
+    expect(outcome.dependencies).toEqual([expect.objectContaining({
+      name: provider, version: '1.0.0', enable: { status: 'enabled', state: 'active' },
+    })])
+    expect(ctx.plugins.list().find(entry => entry.name === provider)).toMatchObject({ disabled: false, trusted: true, state: 'active' })
+    expect(status()).toMatchObject({ disabled: true, trusted: false })
     expect(installedVersion(provider)).toBe('1.0.0')
     expect(versionAt()).toBe('4.0.0')
     expect(existsSync(dir('node_modules', provider))).toBe(false)
@@ -1572,10 +1576,10 @@ describe('the market', () => {
     expect(existsSync(dir('node_modules', 'cordis'))).toBe(false)
     expect(existsSync(dir('node_modules', 'schemastery'))).toBe(false)
     expect(existsSync(dir('node_modules', 'native-x'))).toBe(false)
-    // A first install is listed switched off, like any package put there by hand
+    // A first online install trusts and enables the package immediately on the requesting instance
     expect(outcome.entries).toEqual([status()!.id])
-    expect(status()).toMatchObject({ disabled: true, version: '1.0.0' })
-    await ctx.plugins.enable(status()!.id, { trust: true })
+    expect(outcome.enable).toEqual({ status: 'enabled', state: 'active' })
+    expect(status()).toMatchObject({ disabled: false, trusted: true, state: 'active', version: '1.0.0' })
     expect(globalThis.__marketTest).toEqual(['v1:a1+c1,b1+c2+a1+c1'])
     expect(market.installed()).toEqual([expect.objectContaining({ name: PLUGIN, version: '1.0.0', managed: true })])
   })
@@ -1608,7 +1612,7 @@ describe('the market', () => {
     }
   })
 
-  it('installs recursive plugin dependencies as separate disabled entries, keeping npm libraries local', async () => {
+  it('installs recursive plugin dependencies and enables them before the consumer, keeping npm libraries local', async () => {
     const provider = 'lucky-lillia-aiprovider'
     const engine = '@example/luckylillia-plugin-engine'
     publishPlugin(engine)
@@ -1619,8 +1623,12 @@ describe('the market', () => {
     expect(outcome.dependencies?.map(pkg => pkg.name)).toEqual([engine, provider])
     expect(outcome.dependencies).toEqual([engine, provider].map(name => expect.objectContaining({
       name, version: '1.0.0', entries: [ctx.plugins.list().find(entry => entry.name === name)!.id],
+      enable: { status: 'enabled', state: 'active' },
     })))
-    expect(ctx.plugins.list().filter(entry => !entry.builtin)).toEqual(expect.arrayContaining([engine, provider, PLUGIN].map(name => expect.objectContaining({ name, disabled: true }))))
+    expect(outcome.enable).toEqual({ status: 'enabled', state: 'active' })
+    expect(ctx.plugins.list().filter(entry => !entry.builtin)).toEqual(expect.arrayContaining([engine, provider, PLUGIN].map(name => expect.objectContaining({
+      name, disabled: false, trusted: true, state: 'active',
+    }))))
     expect(market.installed().map(pkg => pkg.name).sort()).toEqual([engine, provider, PLUGIN].sort())
     expect(installedVersion(engine)).toBe('1.0.0')
     expect(installedVersion(provider)).toBe('1.0.0')
@@ -1628,6 +1636,39 @@ describe('the market', () => {
     expect(versionAt('node_modules', 'b')).toBe('1.0.0')
     expect(existsSync(dir('node_modules', provider))).toBe(false)
     expect(existsSync(path.join(pluginRoot, provider, 'node_modules', engine))).toBe(false)
+  })
+
+  it('trusts and enables online installs only on the requesting instance, keeping peers disabled and untrusted', async () => {
+    const peer = await peerInstance('online-install-peer')
+    const outcome = await market.install(PLUGIN)
+    expect(outcome.enable).toEqual({ status: 'enabled', state: 'active' })
+    expect(status()).toMatchObject({ disabled: false, trusted: true, state: 'active' })
+    expect(peer.ctx.plugins.list().find(entry => entry.name === PLUGIN)).toMatchObject({ disabled: true, trusted: false })
+  })
+
+  it('reports startup failures in outcome.enable without failing an online install', async () => {
+    publishPlugin(PLUGIN, {}, '1.0.0', { files: { 'index.js': "export function apply() { throw new Error('boom on start') }" } })
+    const outcome = await market.install(PLUGIN)
+    expect(outcome).toMatchObject({
+      name: PLUGIN, version: '1.0.0',
+      enable: { status: 'failed', state: 'failed', error: expect.stringContaining('boom on start') },
+    })
+    expect(status()).toMatchObject({ disabled: false, trusted: true, state: 'failed', error: expect.stringContaining('boom on start') })
+  })
+
+  it('keeps a disabled plugin disabled during market.update while auto-enabling newly added catalog dependencies', async () => {
+    await market.install(PLUGIN)
+    await ctx.plugins.disable(status()!.id)
+    const dependency = 'luckylillia-plugin-added-on-update'
+    publishPlugin(dependency)
+    publishPlugin(PLUGIN, { [dependency]: '^1.0.0' }, '2.0.0')
+    const outcome = await market.update(PLUGIN, '2.0.0', '1.0.0')
+    expect(outcome.enable).toBeUndefined()
+    expect(outcome.dependencies).toEqual([expect.objectContaining({
+      name: dependency, version: '1.0.0', enable: { status: 'enabled', state: 'active' },
+    })])
+    expect(status()).toMatchObject({ disabled: true, version: '2.0.0' })
+    expect(ctx.plugins.list().find(entry => entry.name === dependency)).toMatchObject({ disabled: false, trusted: true, state: 'active' })
   })
 
   it('uses the pinned common plugin version across a diamond and downloads it once', async () => {
@@ -2189,16 +2230,38 @@ describe('the market', () => {
     expect(ctx.plugins.list()).toEqual([])
     const result = await market.install(name)
     expect(result.entries).toEqual([first.id, second.id])
+    expect(result.enable).toEqual({ status: 'enabled', state: 'active' })
     expect(ctx.plugins.list().filter(entry => entry.name === name).map(entry => ({ id: entry.id, disabled: entry.disabled, trusted: entry.trusted })))
-      .toEqual([{ id: first.id, disabled: true, trusted: false }, { id: second.id, disabled: true, trusted: false }])
+      .toEqual([{ id: first.id, disabled: false, trusted: true }, { id: second.id, disabled: true, trusted: true }])
     const restored = JSON.parse(readFileSync(pluginsFile, 'utf8'))
-    expect(restored.entries).toEqual(saved)
+    expect(restored.entries).toEqual([
+      expect.objectContaining({ id: first.id, name, config: { token: 'secret-one', n: 7 }, scope: { platforms: ['qq'], guilds: { mode: 'allow', ids: ['qq:group'] } } }),
+      saved[1],
+    ])
+    expect(restored.entries[0].disabled).toBeUndefined()
+    expect(restored.trusted).toEqual([name])
     expect(restored.retained).toBeUndefined()
-    await expect(ctx.plugins.enable(first.id)).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('trust') })
     const description = await ctx.plugins.describe(first.id)
     expect(JSON.stringify(description)).not.toContain('secret-one')
-    await ctx.plugins.enable(first.id, { trust: true })
     expect(ctx.plugins.get(first.id).state).toBe('active')
+  })
+
+  it('keeps retained entries disabled and untrusted when reinstalled from a local archive', async () => {
+    const name = 'luckylillia-plugin-local-retained'
+    const files = localFiles({ name, version: '1.0.0' })
+    await installLocal(zip(files), 'local.zip')
+    const first = ctx.plugins.list().find(entry => entry.name === name)!
+    await ctx.plugins.enable(first.id, { trust: true })
+    await market.uninstall(name, { keepConfig: true })
+    expect(JSON.parse(readFileSync(pluginsFile, 'utf8')).trusted).toEqual([])
+
+    const result = await installLocal(zip(files), 'local.zip')
+    expect(result.entries).toEqual([first.id])
+    expect(result.enable).toBeUndefined()
+    expect(ctx.plugins.get(first.id)).toMatchObject({ disabled: true, trusted: false })
+    await expect(ctx.plugins.enable(first.id)).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('trust') })
+    await ctx.plugins.enable(first.id, { trust: true })
+    expect(ctx.plugins.get(first.id)).toMatchObject({ disabled: false, trusted: true, state: 'active' })
   })
 
   it.each([undefined, false])('removes configs permanently when keepConfig is %s', async keepConfig => {

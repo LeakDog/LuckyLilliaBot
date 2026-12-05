@@ -12,8 +12,15 @@ interface InstanceResult {
   reason?: string
 }
 
+interface EnableOutcome {
+  status: 'enabled' | 'failed'
+  state?: string
+  error?: string
+}
+
 interface PackageResult {
   reload?: { status: 'reloaded' } | { status: 'restart-required' | 'failed'; reason: string }
+  enable?: EnableOutcome
   instances?: InstanceResult[]
 }
 
@@ -106,10 +113,15 @@ async function performInstall(
       if (announceSuccess) what += `；${depsText}`
       else ctx.toast(depsText)
     }
-    if (announceSuccess && (!outcome.previous || outcome.dependencies?.some(dep => !dep.previous))) what += '；新装插件可在「已安装」中启用'
     reportResult(ctx, what, outcome, announceSuccess)
+    if (outcome.enable?.status === 'failed' && !outcome.enable.state) {
+      ctx.toast(`自动启用 ${title} 失败：${outcome.enable.error ?? '未知错误'}`, 'error')
+    }
     for (const dep of outcome.dependencies ?? []) {
       reportResult(ctx, `依赖插件 ${titleOf(dep.name, dep.title)}`, dep, false)
+      if (dep.enable?.status === 'failed') {
+        ctx.toast(`依赖插件 ${titleOf(dep.name, dep.title)} 启用失败：${dep.enable.error ?? '未知错误'}`, 'error')
+      }
     }
     if (outcome.scripts.length) {
       ctx.toast(`这些包带安装脚本，没有运行：${outcome.scripts.join('、')}。需要编译的原生模块会加载失败`, 'warning')
@@ -196,7 +208,7 @@ const CatalogBridge: React.FC<PluginCatalogProps> = ({ loadCatalog, onChange }) 
 }
 
 const LocalInstall: React.FC<{
-  onInstalled(installed?: { name: string; title?: string; version?: string; updated?: boolean }): void
+  onInstalled(installed?: { name: string; title?: string; version?: string; updated?: boolean; entries?: string[] }): void
   disabled?: boolean
 }> = ({ onInstalled, disabled }) => {
   const market = useMarket()
@@ -216,6 +228,7 @@ const LocalInstall: React.FC<{
             title: titleOf(outcome.name, outcome.title),
             version: outcome.version,
             updated: !!outcome.previous,
+            entries: outcome.entries,
           })
         }
         return Boolean(outcome)
