@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CORE_PACKAGE, CoreUpdater, createCoreUpdateRoutes, GITHUB_REPO, releasePageUrl, replaceInstall, scheduleAutoCheck, updateBlocker, WORK_DIR } from '@/main/coreUpdate'
+import { CORE_PACKAGE, CoreUpdater, createCoreUpdateRoutes, GITHUB_REPO, releaseNotesCachePath, releasePageUrl, releaseTagPageUrl, replaceInstall, scheduleAutoCheck, updateBlocker, WORK_DIR } from '@/main/coreUpdate'
 import { failedRuntimeDir, runtimeDir } from '@/main/runtime'
 import { RegistryError, type PackageVersion, type Packument, type RegistryClient } from '@/plugin/internal/tool/market/registry'
 
@@ -102,7 +102,8 @@ afterEach(() => {
 function updater(registry: RegistryClient, options: Partial<ConstructorParameters<typeof CoreUpdater>[0]> = {}) {
   return new CoreUpdater({
     installDir, current: '9.0.0', registry: () => registry, blocker: async () => undefined,
-    restart: () => true, restartDelay: 0, nodeVersion: '24.13.0', container: false, cwd: installDir, ...options,
+    restart: () => true, restartDelay: 0, nodeVersion: '24.13.0', container: false, cwd: installDir,
+    prefetchReleaseNotes: false, ...options,
   })
 }
 
@@ -393,20 +394,48 @@ describe('what blocks an update', () => {
   })
 })
 
-describe('GitHub release notes', () => {
-  const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
-    status, headers: { 'content-type': 'application/json' },
+describe('GitHub release notes (HTML extraction & mirrors)', () => {
+  const htmlResponse = (html: string, status = 200) => new Response(html, {
+    status, headers: { 'content-type': 'text/html; charset=utf-8' },
   })
 
-  it('fetches release notes for v<version> and caches them', async () => {
+  function releaseHtml(options: {
+    tag?: string
+    title?: string
+    publishedAt?: string
+    bodyHtml?: string
+    withAssets?: boolean
+  } = {}) {
+    const tag = options.tag ?? 'v9.1.0'
+    const title = options.title ?? ''
+    const withAssets = options.withAssets ?? true
+    return `<!doctype html><html><head>
+      <meta property="og:title" content="Release ${title || tag} · ${GITHUB_REPO}" />
+      <meta property="og:url" content="https://github.com/${GITHUB_REPO}/releases/tag/${tag}" />
+    </head><body>
+      <div class="Box"><div class="Box-body">
+        ${title ? `<h1 data-view-component="true" class="d-inline mr-3">${title}</h1>` : ''}
+        ${options.publishedAt ? `<relative-time datetime="${options.publishedAt}">Nov 22, 2026</relative-time>` : ''}
+        ${options.bodyHtml !== undefined ? `<div data-pjax="true" data-test-selector="body-content" class="markdown-body my-3">${options.bodyHtml}</div>` : ''}
+      </div>
+      ${withAssets ? `<include-fragment src="/${GITHUB_REPO}/releases/expanded_assets/${tag}"></include-fragment>` : ''}
+      </div>
+    </body></html>`
+  }
+
+  it('extracts Markdown release notes from GitHub release HTML and caches them', async () => {
     const fetch = vi.fn(async (url: string) => {
-      expect(url).toBe(`https://api.github.com/repos/${GITHUB_REPO}/releases/tags/v9.1.0`)
-      return jsonResponse({
-        name: 'v9.1.0 - Spring Update',
-        body: '## Changes\n- Better updates',
-        html_url: 'https://github.com/LLOneBot/LuckyLilliaBot/releases/tag/v9.1.0',
-        published_at: '2026-11-22T00:00:00Z',
-      })
+      expect(url).toBe(`https://github.com/${GITHUB_REPO}/releases/tag/v9.1.0`)
+      return htmlResponse(releaseHtml({
+        title: 'v9.1.0 - Spring Update',
+        publishedAt: '2026-11-22T00:00:00Z',
+        bodyHtml: [
+          '<div class="markdown-heading"><h2 class="heading-element">Changes</h2><a class="anchor" href="#changes"><svg></svg></a></div>',
+          '<ul><li>Better updates with <code>githubMirrors</code> &amp; <strong>HTML</strong></li>',
+          '<li>See <a href="/LuckyLilliaDev/LuckyLilliaBot/pull/950">#950</a></li></ul>',
+          '<div class="highlight highlight-source-ts"><pre><span class="pl-k">const</span> ok = <span class="pl-c1">1</span> &lt; <span class="pl-c1">2</span></pre></div>',
+        ].join(''),
+      }))
     })
     const { client } = fakeRegistry({ '9.1.0': release('9.1.0') }, '9.1.0')
     const core = updater(client, { fetch })
@@ -415,7 +444,7 @@ describe('GitHub release notes', () => {
     expect(first).toEqual({
       version: '9.1.0',
       title: 'v9.1.0 - Spring Update',
-      body: '## Changes\n- Better updates',
+      body: '## Changes\n\n* Better updates with `githubMirrors` & **HTML**\n* See [#950](https://github.com/LuckyLilliaDev/LuckyLilliaBot/pull/950)\n\n```ts\nconst ok = 1 < 2\n```',
       url: releasePageUrl('9.1.0'),
       publishedAt: '2026-11-22T00:00:00Z',
     })
@@ -423,33 +452,131 @@ describe('GitHub release notes', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('falls back to a bare tag when v<version> is 404', async () => {
-    const fetch = vi.fn(async (url: string) => {
-      if (url.endsWith('/tags/v9.1.0')) return jsonResponse({ message: 'Not Found' }, 404)
-      return jsonResponse({ name: '', body: 'notes', html_url: 'https://github.com/LLOneBot/LuckyLilliaBot/releases/tag/9.1.0' })
-    })
+  it('preserves escaped angle-bracket placeholders and literal entities inside lists, quotes, tables and links', async () => {
+    const fetch = vi.fn(async () => htmlResponse(releaseHtml({
+      title: 'LuckyLilliaBot v9.0.11',
+      bodyHtml: [
+        '<ul>',
+        '<li>Satori 支持用 /v1/internal/&lt;分组&gt;/&lt;方法&gt; 调用原生接口<ul><li>保留 &amp;lt;字面实体&amp;gt;</li></ul></li>',
+        '<li>参考 <a href="/LuckyLilliaDev/LuckyLilliaBot/pull/999"><code>&lt;platform&gt;</code> 说明 &amp; 迁移</a></li>',
+        '</ul>',
+        '<blockquote><p>旧格式 &lt;old&gt; 已移除</p></blockquote>',
+        '<table><tr><th>路径</th><th>说明</th></tr><tr><td>/i/&lt;实例名&gt;/</td><td>多实例网关</td></tr></table>',
+      ].join(''),
+    })))
     const { client } = fakeRegistry({})
-    const notes = await updater(client, { fetch }).releaseNotes('9.1.0')
-    expect(notes).toMatchObject({ version: '9.1.0', title: 'v9.1.0', body: 'notes', url: 'https://github.com/LLOneBot/LuckyLilliaBot/releases/tag/9.1.0' })
-    expect(fetch).toHaveBeenCalledTimes(2)
+    const notes = await updater(client, { fetch }).releaseNotes('9.0.11')
+    expect(notes.body).toBe([
+      '* Satori 支持用 /v1/internal/<分组>/<方法> 调用原生接口',
+      '',
+      '  * 保留 &lt;字面实体&gt;',
+      '* 参考 [`<platform>` 说明 & 迁移](https://github.com/LuckyLilliaDev/LuckyLilliaBot/pull/999)',
+      '',
+      '> 旧格式 <old> 已移除',
+      '',
+      '| 路径 | 说明 |',
+      '| --- | --- |',
+      '| /i/<实例名>/ | 多实例网关 |',
+    ].join('\n'))
   })
 
-  it('reports 404, rate limits, network failures and invalid versions clearly', async () => {
+  it('tries configured GitHub mirrors in order, skips mirror landing pages/errors, and keeps the canonical GitHub URL', async () => {
+    const official = releasePageUrl('9.1.0')
+    const attempted: string[] = []
+    const fetch = vi.fn(async (url: string) => {
+      attempted.push(url)
+      if (url.startsWith('https://mirror-bad.example/')) {
+        // Proxy returns its own 200 HTML landing page instead of a GitHub release
+        return htmlResponse('<!doctype html><html><head><title>GitHub Proxy</title></head><body>Landing</body></html>', 200)
+      }
+      if (url.startsWith('https://mirror-down.example/')) {
+        return htmlResponse('Forbidden', 403)
+      }
+      if (url.startsWith('https://mirror-good.example/github/')) {
+        return htmlResponse(releaseHtml({
+          title: 'LuckyLilliaBot v9.1.0',
+          publishedAt: '2026-12-02T12:00:00Z',
+          bodyHtml: '<ul><li>支持镜像源读取更新日志</li></ul>',
+        }))
+      }
+      throw new Error('direct GitHub should not be reached when a mirror succeeded')
+    })
+    const { client } = fakeRegistry({ '9.1.0': release('9.1.0') }, '9.1.0')
+    const log = { info: vi.fn(), warn: vi.fn() }
+    const core = updater(client, {
+      fetch,
+      log,
+      githubMirrors: () => [
+        'https://mirror-bad.example/',
+        'https://mirror-down.example',
+        'https://mirror-good.example/github/',
+      ],
+    })
+    const notes = await core.releaseNotes('9.1.0')
+    expect(attempted).toEqual([
+      `https://mirror-bad.example/${official}`,
+      `https://mirror-down.example/${official}`,
+      `https://mirror-good.example/github/${official}`,
+    ])
+    expect(notes).toEqual({
+      version: '9.1.0',
+      title: 'LuckyLilliaBot v9.1.0',
+      body: '* 支持镜像源读取更新日志',
+      url: official,
+      publishedAt: '2026-12-02T12:00:00Z',
+    })
+    expect(log.warn).toHaveBeenCalledTimes(2)
+    expect(log.warn).toHaveBeenNthCalledWith(1, expect.stringContaining('mirror-bad.example'))
+    expect(log.warn).toHaveBeenNthCalledWith(2, expect.stringContaining('mirror-down.example'))
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining('mirror-good.example/github/'))
+    await core.releaseNotes('9.1.0')
+    expect(log.info).toHaveBeenLastCalledWith(expect.stringContaining('缓存'))
+  })
+
+  it('falls back to direct GitHub when all mirrors fail, and falls back to bare tag when v<version> is 404', async () => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url.startsWith('https://mirror.example/')) throw new Error('ETIMEDOUT')
+      if (url.endsWith('/tag/v9.1.0')) return htmlResponse('Not Found', 404)
+      return htmlResponse(releaseHtml({ tag: '9.1.0', bodyHtml: '<p>notes</p>' }))
+    })
     const { client } = fakeRegistry({})
-    const notFound = vi.fn(async () => jsonResponse({}, 404))
+    const notes = await updater(client, {
+      fetch,
+      githubMirrors: () => ['https://mirror.example/'],
+    }).releaseNotes('9.1.0')
+    expect(notes).toMatchObject({
+      version: '9.1.0',
+      title: '9.1.0',
+      body: 'notes',
+      url: releaseTagPageUrl('9.1.0'),
+    })
+  })
+
+  it('reports 404 (including unpublished tag-only pages), rate limits, network failures and invalid versions clearly', async () => {
+    const { client } = fakeRegistry({})
+    const notFound = vi.fn(async () => htmlResponse('Not Found', 404))
     await expect(updater(client, { fetch: notFound }).releaseNotes('9.1.0')).rejects.toMatchObject({ status: 404, message: expect.stringContaining('v9.1.0') })
 
-    const rateLimited = vi.fn(async () => jsonResponse({}, 403))
+    const tagWithoutRelease = vi.fn(async () => htmlResponse(releaseHtml({ bodyHtml: undefined, withAssets: false }), 200))
+    await expect(updater(client, { fetch: tagWithoutRelease }).releaseNotes('9.1.0')).rejects.toMatchObject({ status: 404 })
+
+    const rateLimited = vi.fn(async () => htmlResponse('Too Many Requests', 429))
     await expect(updater(client, { fetch: rateLimited }).releaseNotes('9.1.0')).rejects.toMatchObject({ status: 502, message: expect.stringContaining('受限') })
 
-    const offline = vi.fn(async () => { throw new Error('ECONNRESET') })
-    await expect(updater(client, { fetch: offline }).releaseNotes('9.1.0')).rejects.toMatchObject({ status: 502, message: expect.stringContaining('ECONNRESET') })
+    const mirror404DirectOffline = vi.fn(async (url: string) => {
+      if (url.startsWith('https://mirror.example/')) return htmlResponse('Not Found', 404)
+      throw new Error('ECONNRESET')
+    })
+    await expect(updater(client, {
+      fetch: mirror404DirectOffline,
+      githubMirrors: () => ['https://mirror.example/'],
+    }).releaseNotes('9.1.0')).rejects.toMatchObject({ status: 502, message: expect.stringContaining('ECONNRESET') })
 
     await expect(updater(client, { fetch: notFound }).releaseNotes('latest')).rejects.toMatchObject({ status: 400, message: expect.stringContaining('完整的版本号') })
   })
 
   it('serves /release-notes for an explicit version or the latest checked version', async () => {
-    const fetch = vi.fn(async () => jsonResponse({ name: 'v9.1.0', body: 'hello', html_url: releasePageUrl('9.1.0') }))
+    const fetch = vi.fn(async () => htmlResponse(releaseHtml({ title: 'v9.1.0', bodyHtml: '<p>hello</p>' })))
     const { client } = fakeRegistry({ '9.1.0': release('9.1.0') }, '9.1.0')
     const core = updater(client, { fetch })
     const routes = createCoreUpdateRoutes(core)
@@ -462,6 +589,64 @@ describe('GitHub release notes', () => {
     const explicit = await routes.request('/release-notes?version=9.1.0')
     expect(explicit.status).toBe(200)
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('auto-prefetches release notes when check() finds a newer version, deduplicates in-flight calls and persists them locally across restarts', async () => {
+    let resolveFetch!: (res: Response) => void
+    const fetch = vi.fn(() => new Promise<Response>(resolve => { resolveFetch = resolve }))
+    const { client } = fakeRegistry({ '9.1.0': release('9.1.0') }, '9.1.0')
+    const log = { info: vi.fn(), warn: vi.fn() }
+    const core = new CoreUpdater({
+      installDir,
+      cwd: installDir,
+      current: '9.0.0',
+      registry: () => client,
+      blocker: async () => undefined,
+      fetch,
+      log,
+    })
+
+    // check() resolves immediately without waiting for release notes, while kicking off background prefetch
+    const status = await core.check()
+    expect(status.latest).toBe('9.1.0')
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    // Calling releaseNotes() while prefetch is still running attaches to the same request
+    const pending = core.releaseNotes('9.1.0')
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    resolveFetch(htmlResponse(releaseHtml({ title: 'LuckyLilliaBot v9.1.0', bodyHtml: '<ul><li>自动预取</li></ul>' })))
+    const notes = await pending
+    expect(notes).toMatchObject({ version: '9.1.0', title: 'LuckyLilliaBot v9.1.0', body: '* 自动预取' })
+
+    const cacheFile = releaseNotesCachePath(installDir)
+    expect(existsSync(cacheFile)).toBe(true)
+
+    // A fresh instance after restart reads the local cache directly without calling fetch
+    const fetchAfterRestart = vi.fn(async () => { throw new Error('should not hit network when local cache is warm') })
+    const logAfterRestart = { info: vi.fn(), warn: vi.fn() }
+    const restarted = new CoreUpdater({
+      installDir,
+      cwd: installDir,
+      current: '9.0.0',
+      registry: () => client,
+      blocker: async () => undefined,
+      fetch: fetchAfterRestart,
+      log: logAfterRestart,
+    })
+    await restarted.check()
+    const cached = await restarted.releaseNotes('9.1.0')
+    expect(cached).toEqual(notes)
+    expect(fetchAfterRestart).not.toHaveBeenCalled()
+    expect(logAfterRestart.info).toHaveBeenCalledWith(expect.stringContaining('本地缓存'))
+  })
+
+  it('does not prefetch release notes when already on the latest version', async () => {
+    const fetch = vi.fn(async () => htmlResponse(releaseHtml({ bodyHtml: '<p>same</p>' })))
+    const { client } = fakeRegistry({ '9.0.0': release('9.0.0') }, '9.0.0')
+    const core = updater(client, { fetch, prefetchReleaseNotes: true })
+    await core.check()
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 

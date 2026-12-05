@@ -13,7 +13,8 @@ import { runningInstances } from './instanceLock'
 import { isManaged } from './manager/protocol'
 import { FAILED_RUNTIME_DIR_NAME, inContainer, RELEASE_NAMES, runtimeDir, RUNTIME_DIR_NAME } from './runtime'
 import { isExactVersion, matches, Registries, RegistryError, type PackageVersion, type RegistryClient } from '../plugin/internal/tool/market/registry'
-import { MarketSchema, registriesOf, type MarketSettings } from '../plugin/internal/tool/market/settings'
+import { DEFAULT_GITHUB_MIRRORS, isGitHubMirror } from '../plugin/internal/tool/market/github-source'
+import { MarketSchema, marketSettings, registriesOf, type MarketSettings } from '../plugin/internal/tool/market/settings'
 import { extractPackage } from '../plugin/internal/tool/market/tar'
 
 const gunzipAsync = promisify(gunzip)
@@ -21,14 +22,20 @@ const gunzipAsync = promisify(gunzip)
 /** The npm package releases of the bot itself are published as */
 export const CORE_PACKAGE = '@luckylillia-dev/luckylillia'
 /** Where release notes live on GitHub */
-export const GITHUB_REPO = 'LLOneBot/LuckyLilliaBot'
-export const releasePageUrl = (version: string) => `https://github.com/${GITHUB_REPO}/releases/tag/v${version}`
+export const GITHUB_REPO = 'LuckyLilliaDev/LuckyLilliaBot'
+export const releaseTagPageUrl = (tag: string) => `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tag)}`
+export const releasePageUrl = (version: string) => releaseTagPageUrl(`v${version}`)
 /** Inside the installation: staged downloads and the files the last update replaced */
 export const WORK_DIR = '.llbot-update'
 /** Background checks: shortly after startup, then every 6 hours */
 export const AUTO_CHECK_DELAY = 15_000
 export const AUTO_CHECK_INTERVAL = 6 * 60 * 60 * 1000
-const RELEASE_NOTES_CACHE_TTL = 10 * 60 * 1000
+/** Persistent release notes cache under data/state/, shared across restarts */
+export const RELEASE_NOTES_CACHE_FILE = 'release-notes-cache.json'
+export const releaseNotesCachePath = (cwd = process.cwd()) => path.join(cwd, 'data', 'state', RELEASE_NOTES_CACHE_FILE)
+const RELEASE_NOTES_CACHE_TTL = 24 * 60 * 60 * 1000
+const EMPTY_RELEASE_NOTES_CACHE_TTL = 10 * 60 * 1000
+const RELEASE_NOTES_CACHE_MAX = 20
 const RELEASE_NOTES_TIMEOUT = 15_000
 /** Never replaced, whatever a package carries: the user's data, and this updater's own work */
 const PROTECTED = new Set(['data', WORK_DIR])
@@ -62,6 +69,12 @@ export interface ReleaseNotes {
   publishedAt?: string
 }
 
+interface CachedReleaseNotes {
+  notes: ReleaseNotes
+  fetchedAt: number
+  source: string
+}
+
 export interface CoreUpdateStatus {
   current: string
   /** The newest published version, once checked */
@@ -83,6 +96,8 @@ export interface CoreUpdaterOptions {
   installDir: string
   current?: string
   registry: () => RegistryClient
+  /** GitHub mirror prefixes (`https://gh-proxy.com/`, etc.), tried in order before direct GitHub */
+  githubMirrors?: () => readonly string[]
   /** For GitHub release notes; passes through ctx.http so the builtin proxy applies */
   fetch?: (url: string, init?: RequestInit) => Promise<Response>
   /** Why it cannot update itself right now, if it cannot */
@@ -101,6 +116,8 @@ export interface CoreUpdaterOptions {
   container?: boolean
   /** Where data/ is, the working directory by default */
   cwd?: string
+  /** Automatically prefetch release notes in the background when check() finds a newer version (default true) */
+  prefetchReleaseNotes?: boolean
 }
 
 /**
@@ -118,7 +135,10 @@ export class CoreUpdater {
   private error?: string
   private checkedAt?: number
   private blocked?: string
-  private notesCache = new Map<string, { notes: ReleaseNotes; fetchedAt: number }>()
+  private notesCache = new Map<string, CachedReleaseNotes>()
+  private notesCacheLoaded = false
+  private notesInFlight = new Map<string, Promise<ReleaseNotes>>()
+  private notesCacheWrite: Promise<void> = Promise.resolve()
   readonly current: string
 
   constructor(private readonly options: CoreUpdaterOptions) {
@@ -153,6 +173,9 @@ export class CoreUpdater {
       this.latest = latest
       this.checkedAt = Date.now()
       this.error = undefined
+      if (newer(latest.version, this.current)) {
+        this.prefetchReleaseNotes(latest.version)
+      }
     } catch (e) {
       if (!options.background) this.error = describe(e)
     } finally {
@@ -161,56 +184,201 @@ export class CoreUpdater {
     return this.status()
   }
 
-  /** Fetches the GitHub release notes for `version`, cached briefly to stay within API limits */
+  private notesCacheFile(): string {
+    return releaseNotesCachePath(this.options.cwd)
+  }
+
+  private isNotesCacheFresh(entry: CachedReleaseNotes, now = Date.now()): boolean {
+    const ttl = entry.notes.body.trim() ? RELEASE_NOTES_CACHE_TTL : EMPTY_RELEASE_NOTES_CACHE_TTL
+    return now - entry.fetchedAt < ttl
+  }
+
+  private loadNotesCache(): void {
+    if (this.notesCacheLoaded) return
+    this.notesCacheLoaded = true
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(this.notesCacheFile(), 'utf8'))
+    } catch {
+      return
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+    const now = Date.now()
+    for (const [version, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!isExactVersion(version) || !value || typeof value !== 'object' || Array.isArray(value)) continue
+      const record = value as Partial<CachedReleaseNotes>
+      const notes = record.notes as Partial<ReleaseNotes> | undefined
+      if (!notes || typeof notes !== 'object') continue
+      if (notes.version !== version || typeof notes.title !== 'string' || typeof notes.body !== 'string' || typeof notes.url !== 'string') continue
+      if (typeof record.fetchedAt !== 'number' || !Number.isFinite(record.fetchedAt) || typeof record.source !== 'string') continue
+      const entry: CachedReleaseNotes = {
+        notes: {
+          version: notes.version,
+          title: notes.title,
+          body: notes.body,
+          url: notes.url,
+          ...(typeof notes.publishedAt === 'string' && !Number.isNaN(Date.parse(notes.publishedAt)) ? { publishedAt: notes.publishedAt } : {}),
+        },
+        fetchedAt: record.fetchedAt,
+        source: record.source,
+      }
+      if (this.isNotesCacheFresh(entry, now)) this.notesCache.set(version, entry)
+    }
+  }
+
+  private cachedNotes(version: string): CachedReleaseNotes | undefined {
+    this.loadNotesCache()
+    const entry = this.notesCache.get(version)
+    if (!entry) return undefined
+    if (!this.isNotesCacheFresh(entry)) {
+      this.notesCache.delete(version)
+      return undefined
+    }
+    return entry
+  }
+
+  private saveNotesCache(): Promise<void> {
+    const snapshot = [...this.notesCache.entries()]
+      .filter(([, entry]) => this.isNotesCacheFresh(entry))
+      .sort((a, b) => b[1].fetchedAt - a[1].fetchedAt)
+      .slice(0, RELEASE_NOTES_CACHE_MAX)
+    const content = JSON.stringify(Object.fromEntries(snapshot), null, 2) + '\n'
+    const file = this.notesCacheFile()
+    const write = async () => {
+      const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
+      try {
+        await mkdir(path.dirname(file), { recursive: true })
+        await writeFile(tmp, content, 'utf8')
+        await rename(tmp, file)
+      } catch {
+        await rm(tmp, { force: true }).catch(() => {})
+      }
+    }
+    const next = this.notesCacheWrite.then(write, write)
+    this.notesCacheWrite = next
+    return next
+  }
+
+  private prefetchReleaseNotes(version: string): void {
+    if (this.options.prefetchReleaseNotes === false) return
+    if (this.cachedNotes(version) || this.notesInFlight.has(version)) return
+    this.options.log?.info(`发现新版本 v${version}，开始后台预获取更新日志`)
+    void this.releaseNotes(version).catch(() => {})
+  }
+
+  /**
+   * Fetches the GitHub release notes for `version` by scraping the public release HTML page (avoiding `api.github.com`'s
+   * strict unauthenticated rate limit), trying configured GitHub mirrors in order before direct GitHub.
+   * Results are cached in memory and persisted locally under `data/state/release-notes-cache.json`.
+   */
   async releaseNotes(version: string): Promise<ReleaseNotes> {
     if (!isExactVersion(version)) throw new CoreUpdateError('要填写完整的版本号')
-    const cached = this.notesCache.get(version)
-    if (cached && Date.now() - cached.fetchedAt < RELEASE_NOTES_CACHE_TTL) return cached.notes
+    const cached = this.cachedNotes(version)
+    if (cached) {
+      this.options.log?.info(`已从本地缓存返回 v${version} 更新日志（来源：${cached.source}）`)
+      return cached.notes
+    }
+    const pending = this.notesInFlight.get(version)
+    if (pending) return pending
 
+    const task = this.fetchReleaseNotes(version).finally(() => {
+      if (this.notesInFlight.get(version) === task) this.notesInFlight.delete(version)
+    })
+    this.notesInFlight.set(version, task)
+    return task
+  }
+
+  private async fetchReleaseNotes(version: string): Promise<ReleaseNotes> {
     const doFetch = this.options.fetch ?? ((url: string, init?: RequestInit) => globalThis.fetch(url, init))
+    const mirrors = [...new Set(
+      (this.options.githubMirrors?.() ?? [])
+        .filter(isGitHubMirror)
+        .map(url => url.replace(/\/+$/, '') + '/'),
+    )]
     const headers = {
-      accept: 'application/vnd.github+json',
+      accept: 'text/html,application/xhtml+xml',
+      'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
       'user-agent': `LuckyLilliaBot/${this.current}`,
-      'x-github-api-version': '2022-11-28',
     }
-    let lastStatus = 404
+
+    let sawNotFound = false
+    let directNotFound = false
+    let sawRateLimited = false
+    let lastStatus: number | undefined
+    let lastError: string | undefined
+
     for (const tag of [`v${version}`, version]) {
-      let response: Response
-      try {
-        response = await doFetch(
-          `https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${encodeURIComponent(tag)}`,
-          { headers, signal: AbortSignal.timeout(RELEASE_NOTES_TIMEOUT) },
-        )
-      } catch (e) {
-        throw new CoreUpdateError(`无法连接 GitHub：${describe(e)}`, 502)
+      const official = releaseTagPageUrl(tag)
+      const candidates = [
+        ...mirrors.map(prefix => ({ url: prefix + official, direct: false, source: `镜像 ${prefix}` })),
+        { url: official, direct: true, source: 'GitHub 直连' },
+      ]
+      for (const { url, direct, source } of candidates) {
+        let response: Response
+        try {
+          response = await doFetch(url, {
+            headers,
+            redirect: 'follow',
+            signal: AbortSignal.timeout(RELEASE_NOTES_TIMEOUT),
+          })
+        } catch (e) {
+          lastError = describe(e)
+          this.options.log?.warn(`获取 v${version} 更新日志失败（${source}）：${lastError}`)
+          continue
+        }
+        if (response.status === 404) {
+          sawNotFound = true
+          if (direct) directNotFound = true
+          this.options.log?.warn(`获取 v${version} 更新日志未找到（${source}，HTTP 404）：${url}`)
+          continue
+        }
+        if (response.status === 429 || response.status === 403) {
+          sawRateLimited = true
+          this.options.log?.warn(`获取 v${version} 更新日志受限（${source}，HTTP ${response.status}）`)
+          continue
+        }
+        if (!response.ok) {
+          lastStatus = response.status
+          this.options.log?.warn(`获取 v${version} 更新日志失败（${source}，HTTP ${response.status}）`)
+          continue
+        }
+        let html: string
+        try {
+          html = await response.text()
+        } catch (e) {
+          lastError = describe(e)
+          this.options.log?.warn(`读取 v${version} 更新日志响应失败（${source}）：${lastError}`)
+          continue
+        }
+        const parsed = parseReleaseHtml(html, version, official)
+        if (parsed === 'not-found') {
+          sawNotFound = true
+          if (direct) directNotFound = true
+          this.options.log?.warn(`获取 v${version} 更新日志未找到发布说明（${source}）：${url}`)
+          continue
+        }
+        if (parsed === 'invalid') {
+          lastError = direct ? 'GitHub 返回的发布页面格式无效' : 'GitHub 镜像未返回有效的发布页面'
+          this.options.log?.warn(`获取 v${version} 更新日志失败（${source}）：${lastError}`)
+          continue
+        }
+        this.options.log?.info(`已通过 ${source} 获取 v${version} 更新日志（${url}）`)
+        this.notesCache.set(version, { notes: parsed, fetchedAt: Date.now(), source })
+        await this.saveNotesCache()
+        return parsed
       }
-      if (response.status === 404) {
-        lastStatus = 404
-        continue
-      }
-      if (response.status === 403 || response.status === 429) {
-        throw new CoreUpdateError('GitHub API 访问受限，请稍后重试或前往 GitHub 查看', 502)
-      }
-      if (!response.ok) {
-        throw new CoreUpdateError(`无法读取更新日志（GitHub 返回 ${response.status}）`, 502)
-      }
-      let data: { name?: unknown; body?: unknown; html_url?: unknown; published_at?: unknown }
-      try {
-        data = await response.json() as typeof data
-      } catch {
-        throw new CoreUpdateError('GitHub 返回的更新日志格式无效', 502)
-      }
-      const notes: ReleaseNotes = {
-        version,
-        title: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : `v${version}`,
-        body: typeof data.body === 'string' ? data.body : '',
-        url: typeof data.html_url === 'string' && /^https?:\/\//i.test(data.html_url) ? data.html_url : releasePageUrl(version),
-        publishedAt: typeof data.published_at === 'string' ? data.published_at : undefined,
-      }
-      this.notesCache.set(version, { notes, fetchedAt: Date.now() })
-      return notes
     }
-    throw new CoreUpdateError(`GitHub 上还没有 v${version} 的发布说明`, lastStatus === 404 ? 404 : 502)
+
+    if (directNotFound || (sawNotFound && !sawRateLimited && lastStatus === undefined && lastError === undefined)) {
+      throw new CoreUpdateError(`GitHub 上还没有 v${version} 的发布说明`, 404)
+    }
+    if (sawRateLimited) {
+      throw new CoreUpdateError('GitHub 访问受限，请稍后重试或在插件市场设置中配置 GitHub 镜像源', 502)
+    }
+    if (lastStatus !== undefined) {
+      throw new CoreUpdateError(`无法读取更新日志（返回 ${lastStatus}）`, 502)
+    }
+    throw new CoreUpdateError(`无法连接 GitHub：${lastError ?? '未知错误'}`, 502)
   }
 
   /** Installs `version`, the one a check reported as latest, and restarts into it */
@@ -440,6 +608,297 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+/** Extracts release notes from a GitHub `/releases/tag/<tag>` HTML document, converting `.markdown-body` HTML to Markdown */
+export function parseReleaseHtml(html: string, version: string, canonicalUrl: string): ReleaseNotes | 'not-found' | 'invalid' {
+  const embedded = parseEmbeddedReleaseJson(html, version, canonicalUrl)
+  if (embedded) return embedded
+
+  const bodyHtml = extractBalancedDiv(html, /<div\b[^>]*\bdata-test-selector=["']body-content["'][^>]*>/i)
+    ?? extractBalancedDiv(html, /<div\b[^>]*\bclass=["'][^"']*\bmarkdown-body\b[^"']*["'][^>]*>/i)
+  const hasReleaseAssets = /\/releases\/expanded_assets\//i.test(html)
+  const hasTagUrl = /<meta\b[^>]*\bproperty=["']og:url["'][^>]*\bcontent=["'][^"']*\/releases\/tag\//i.test(html)
+    || /<link\b[^>]*\brel=["']canonical["'][^>]*\bhref=["'][^"']*\/releases\/tag\//i.test(html)
+
+  if (bodyHtml === undefined && !hasReleaseAssets) {
+    return hasTagUrl ? 'not-found' : 'invalid'
+  }
+
+  const title = extractReleaseTitle(html) || `v${version}`
+  const publishedAt = extractPublishedAt(html)
+  const body = bodyHtml !== undefined ? htmlToMarkdown(bodyHtml) : ''
+  return {
+    version,
+    title,
+    body: /^[_*]?No description provided\.?[_*]?$/i.test(body.trim()) ? '' : body,
+    url: canonicalUrl,
+    ...(publishedAt ? { publishedAt } : {}),
+  }
+}
+
+function parseEmbeddedReleaseJson(html: string, version: string, canonicalUrl: string): ReleaseNotes | undefined {
+  const regex = /<script\b[^>]*\btype=["']application\/json["'][^>]*\bdata-target=["']react-app\.embeddedData["'][^>]*>([\s\S]*?)<\/script>/gi
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(html)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1]) as { payload?: { release?: Record<string, unknown> } }
+      const release = parsed?.payload?.release
+      if (!release || typeof release !== 'object') continue
+      const rawTitle = typeof release.name === 'string' && release.name.trim()
+        ? release.name.trim()
+        : typeof release.tagName === 'string' && release.tagName.trim() ? release.tagName.trim() : `v${version}`
+      const body = typeof release.body === 'string'
+        ? release.body.trim()
+        : typeof release.bodyHtml === 'string' ? htmlToMarkdown(release.bodyHtml) : ''
+      const publishedRaw = typeof release.publishedAt === 'string' ? release.publishedAt : undefined
+      return {
+        version,
+        title: rawTitle,
+        body,
+        url: canonicalUrl,
+        ...(publishedRaw && !Number.isNaN(Date.parse(publishedRaw)) ? { publishedAt: publishedRaw } : {}),
+      }
+    } catch {
+      // Ignore unrelated JSON payloads
+    }
+  }
+  return undefined
+}
+
+function extractBalancedDiv(html: string, openTagPattern: RegExp): string | undefined {
+  const startMatch = openTagPattern.exec(html)
+  if (!startMatch) return undefined
+  const contentStart = startMatch.index + startMatch[0].length
+  const tagScan = /<\/?div\b[^>]*>/gi
+  tagScan.lastIndex = contentStart
+  let depth = 1
+  let tag: RegExpExecArray | null
+  while ((tag = tagScan.exec(html)) !== null) {
+    const raw = tag[0]
+    if (raw.startsWith('</')) {
+      depth--
+      if (depth === 0) return html.slice(contentStart, tag.index)
+    } else if (!raw.endsWith('/>')) {
+      depth++
+    }
+  }
+  return undefined
+}
+
+function extractReleaseTitle(html: string): string | undefined {
+  const h1Match = /<h1\b[^>]*\bclass=["'][^"']*\bd-inline\b[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i.exec(html)
+    ?? /<div\b[^>]*\bdata-hpc\b[\s\S]*?<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html)
+  if (h1Match) {
+    const text = decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).trim()
+    if (text) return text
+  }
+  const ogMatch = /<meta\b[^>]*\bproperty=["']og:title["'][^>]*\bcontent=["']([^"']*)["']/i.exec(html)
+    ?? /<meta\b[^>]*\bcontent=["']([^"']*)["'][^>]*\bproperty=["']og:title["']/i.exec(html)
+  if (ogMatch) {
+    const cleaned = decodeHtmlEntities(ogMatch[1])
+      .replace(/^Release\s+/i, '')
+      .replace(/\s+·\s+[\s\S]*$/, '')
+      .trim()
+    if (cleaned) return cleaned
+  }
+  return undefined
+}
+
+function extractPublishedAt(html: string): string | undefined {
+  const timeMatch = /<(?:relative-time|local-time|time)\b[^>]*\bdatetime=["']([^"']+)["']/i.exec(html)
+  if (!timeMatch) return undefined
+  const value = decodeHtmlEntities(timeMatch[1]).trim()
+  return !Number.isNaN(Date.parse(value)) ? value : undefined
+}
+
+function htmlToMarkdown(rawHtml: string): string {
+  const tokens: string[] = []
+  const stash = (markdown: string) => `\u0000MDTOKEN_${tokens.push(markdown) - 1}_\u0000`
+
+  let text = rawHtml
+    .replace(/\r\n?/g, '\n')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<svg\b[\s\S]*?<\/svg>/gi, '')
+    .replace(/<a\b[^>]*\bclass=["'][^"']*\banchor\b[^"']*["'][^>]*>[\s\S]*?<\/a>/gi, '')
+    .replace(/<div\b[^>]*\bclass=["'][^"']*\bmarkdown-heading\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi, '$1')
+
+  // Fenced code blocks (GitHub syntax-highlighted <div class="highlight ..."><pre>...</pre></div> and raw <pre><code>)
+  const fenceCode = (lang: string, inner: string) => {
+    const code = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/^\n+|\n+$/g, '')
+    const backticks = (code.match(/`{3,}/g) ?? []).reduce((max, run) => Math.max(max, run.length + 1), 3)
+    const fence = '`'.repeat(backticks)
+    return `\n\n${stash(`${fence}${lang}\n${code}\n${fence}`)}\n\n`
+  }
+  text = text.replace(
+    /<div\b[^>]*\bclass=["'][^"']*\bhighlight(?:-source-([a-z0-9_+-]+))?\b[^"']*["'][^>]*>\s*<pre\b[^>]*>([\s\S]*?)<\/pre>\s*<\/div>/gi,
+    (_, lang: string | undefined, inner: string) => fenceCode(lang ?? '', inner),
+  )
+  text = text.replace(
+    /<pre\b[^>]*>(?:\s*<code\b([^>]*)>)?([\s\S]*?)(?:<\/code>\s*)?<\/pre>/gi,
+    (_, codeAttrs: string | undefined, inner: string) => {
+      const lang = /\blanguage-([a-z0-9_+-]+)/i.exec(codeAttrs ?? '')?.[1] ?? ''
+      return fenceCode(lang, inner)
+    },
+  )
+
+  // Inline code
+  text = text.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, inner: string) => {
+    const code = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/\n+/g, ' ')
+    const ticks = code.includes('`') ? '``' : '`'
+    const pad = ticks.length > 1 && (code.startsWith('`') || code.endsWith('`')) ? ' ' : ''
+    return stash(`${ticks}${pad}${code}${pad}${ticks}`)
+  })
+
+  // Unwrap GitHub's auto-linked images (<a href="..."><img ...></a>)
+  text = text.replace(/<a\b[^>]*>\s*(<img\b[^>]*>)\s*<\/a>/gi, '$1')
+  text = text.replace(/<img\b([^>]*)>/gi, (_, attrs: string) => {
+    const src = resolveGitHubHref(attrOf(attrs, 'src') ?? '')
+    const alt = decodeHtmlEntities(attrOf(attrs, 'alt') ?? '').replace(/[\[\]\n]/g, ' ').trim()
+    return src ? stash(`![${alt}](${src})`) : ''
+  })
+  text = text.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_, attrs: string, inner: string) => {
+    const href = resolveGitHubHref(attrOf(attrs, 'href') ?? '')
+    const rawLabel = inlineToMarkdown(inner).replace(/\s*\n\s*/g, ' ').trim()
+    if (!href || href.startsWith('#')) return rawLabel
+    const label = decodeHtmlEntities(rawLabel)
+    return stash(`[${label || href}](${href})`)
+  })
+
+  // Tables
+  text = text.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_, tableInner: string) => {
+    const rows: string[][] = []
+    const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi
+    let rowMatch: RegExpExecArray | null
+    while ((rowMatch = rowRe.exec(tableInner)) !== null) {
+      const cells: string[] = []
+      const cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi
+      let cellMatch: RegExpExecArray | null
+      while ((cellMatch = cellRe.exec(rowMatch[1])) !== null) {
+        cells.push(inlineToMarkdown(cellMatch[1]).replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim())
+      }
+      if (cells.length) rows.push(cells)
+    }
+    if (!rows.length) return ''
+    const width = Math.max(...rows.map(r => r.length))
+    const padRow = (r: string[]) => `| ${Array.from({ length: width }, (_, idx) => r[idx] ?? '').join(' | ')} |`
+    const header = padRow(rows[0])
+    const sep = `| ${Array.from({ length: width }, () => '---').join(' | ')} |`
+    const bodyRows = rows.slice(1).map(padRow)
+    return `\n\n${[header, sep, ...bodyRows].join('\n')}\n\n`
+  })
+
+  // GitHub markdown alerts -> blockquotes
+  text = text.replace(/<div\b[^>]*\bclass=["'][^"']*\bmarkdown-alert\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi, '<blockquote>$1</blockquote>')
+
+  // Nested lists (innermost first)
+  const listPattern = /<(ul|ol)\b([^>]*)>((?:(?!<\/?(?:ul|ol)\b)[\s\S])*?)<\/\1>/i
+  for (let guard = 0; guard < 20 && listPattern.test(text); guard++) {
+    text = text.replace(listPattern, (_, tag: string, attrs: string, listInner: string) => {
+      const ordered = tag.toLowerCase() === 'ol'
+      let index = Number.parseInt(attrOf(attrs, 'start') ?? '1', 10)
+      if (!Number.isFinite(index) || index < 1) index = 1
+      const items: string[] = []
+      const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi
+      let liMatch: RegExpExecArray | null
+      while ((liMatch = liRe.exec(listInner)) !== null) {
+        const cleaned = blockFragmentToMarkdown(liMatch[1]).trim()
+        const lines = cleaned.split('\n')
+        const bullet = ordered ? `${index++}. ` : '* '
+        const head = `${bullet}${lines[0] ?? ''}`
+        const rest = lines.slice(1).map(line => (line.trim() ? `  ${line}` : '')).join('\n')
+        items.push(rest ? `${head}\n${rest}` : head)
+      }
+      return `\n\n${items.join('\n')}\n\n`
+    })
+  }
+
+  // Nested blockquotes (innermost first)
+  const quotePattern = /<blockquote\b[^>]*>((?:(?!<\/?blockquote\b)[\s\S])*?)<\/blockquote>/i
+  for (let guard = 0; guard < 10 && quotePattern.test(text); guard++) {
+    text = text.replace(quotePattern, (_, quoteInner: string) => {
+      const content = blockFragmentToMarkdown(quoteInner).trim()
+      const quoted = content.split('\n').map(line => (line.trim() ? `> ${line}` : '>')).join('\n')
+      return `\n\n${quoted}\n\n`
+    })
+  }
+
+  // Decode HTML entities once after all block/inline tags are stripped so literal `<...>` placeholders
+  // inside lists, blockquotes and tables are not removed by a later tag-stripping pass.
+  text = decodeHtmlEntities(blockFragmentToMarkdown(text))
+  for (let guard = 0; guard < 16 && /\u0000MDTOKEN_\d+_\u0000/.test(text); guard++) {
+    text = text.replace(/\u0000MDTOKEN_(\d+)_\u0000/g, (_, idx: string) => tokens[Number(idx)] ?? '')
+  }
+  return text
+    .split('\n')
+    .map(line => line.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function blockFragmentToMarkdown(fragment: string): string {
+  const replaced = fragment
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level: string, inner: string) => `\n\n${'#'.repeat(Number(level))} ${inlineToMarkdown(inner).trim()}\n\n`)
+    .replace(/<hr\b[^>]*\/?>/gi, '\n\n---\n\n')
+    .replace(/<br\b[^>]*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<p\b[^>]*>/gi, '\n\n')
+    .replace(/<\/div>/gi, '\n')
+    .replace(/<div\b[^>]*>/gi, '\n')
+  return inlineToMarkdown(replaced)
+}
+
+function inlineToMarkdown(fragment: string): string {
+  return fragment
+    .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**')
+    .replace(/<(?:em|i)\b[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*')
+    .replace(/<(?:del|s)\b[^>]*>([\s\S]*?)<\/(?:del|s)>/gi, '~~$1~~')
+    .replace(/<input\b[^>]*\btype=["']checkbox["'][^>]*\bchecked\b[^>]*\/?>/gi, '[x] ')
+    .replace(/<input\b[^>]*\btype=["']checkbox["'][^>]*\/?>/gi, '[ ] ')
+    .replace(/<[^>]+>/g, '')
+}
+
+function attrOf(attrs: string, name: string): string | undefined {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')
+  const match = re.exec(attrs)
+  return match ? (match[1] ?? match[2] ?? match[3]) : undefined
+}
+
+function resolveGitHubHref(raw: string): string {
+  const href = decodeHtmlEntities(raw).trim()
+  if (!href) return ''
+  if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href) || href.startsWith('#')) return href
+  if (href.startsWith('/')) return `https://github.com${href}`
+  return href
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  '#39': "'",
+  nbsp: ' ',
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (full, dec?: string, hex?: string, named?: string) => {
+    if (dec !== undefined) {
+      const code = Number.parseInt(dec, 10)
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full
+    }
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16)
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full
+    }
+    if (named !== undefined) {
+      const lower = named.toLowerCase()
+      if (Object.hasOwn(NAMED_ENTITIES, lower)) return NAMED_ENTITIES[lower]
+    }
+    return full
+  })
+}
+
 /** Resolves dist/ even when this module is placed inside dist/chunks/ by the bundler */
 export function installDirOf(fromDir: string): string {
   if (existsSync(path.join(fromDir, 'llbot-core.js'))) return fromDir
@@ -522,12 +981,14 @@ export function apply(ctx: Context) {
   if (isManaged()) return
   const installDir = installDirOf(import.meta.dirname)
   const log = ctx.logger('core-update')
+  const readMarketSettings = () => {
+    const raw = ctx.plugins.entrySettings('builtin:market')?.config as MarketSettings | undefined
+    return new MarketSchema(raw ? marketSettings.normalize?.(raw) ?? raw : undefined)
+  }
   const updater = new CoreUpdater({
     installDir,
-    registry: () => {
-      const settings = new MarketSchema(ctx.plugins.entrySettings('builtin:market')?.config as MarketSettings | undefined)
-      return new Registries(registriesOf(settings), (url, init) => ctx.http.fetch(url, init))
-    },
+    registry: () => new Registries(registriesOf(readMarketSettings()), (url, init) => ctx.http.fetch(url, init)),
+    githubMirrors: () => readMarketSettings().githubMirrors ?? DEFAULT_GITHUB_MIRRORS,
     fetch: (url, init) => ctx.http.fetch(url, init),
     blocker: () => updateBlocker(installDir),
     log,

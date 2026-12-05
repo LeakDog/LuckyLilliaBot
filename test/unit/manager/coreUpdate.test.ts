@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CoreUpdater, installDirOf, updateBlocker } from '@/main/coreUpdate'
 import { GatewayAuth, hashPassword } from '@/main/manager/auth'
-import { consumeResumeInstances, createCoreUpdateHandler, managerRegistries, saveResumeInstances } from '@/main/manager/coreUpdateHandler'
+import { consumeResumeInstances, createCoreUpdateHandler, managerGithubMirrors, managerRegistries, saveResumeInstances } from '@/main/manager/coreUpdateHandler'
 import { Gateway } from '@/main/manager/gateway'
 import type { Packument, RegistryClient } from '@/plugin/internal/tool/market/registry'
 
@@ -144,8 +144,10 @@ describe('managed CoreUpdater orchestration', () => {
     })
     const updater = new CoreUpdater({
       installDir,
+      cwd: dir,
       current: '9.0.0',
       container: false,
+      prefetchReleaseNotes: false,
       registry: () => fakeRegistry('9.2.0', archive),
       blocker: async () => undefined,
     })
@@ -195,8 +197,19 @@ describe('managed CoreUpdater orchestration', () => {
     mkdirSync(path.join(instancesDir, 'default'), { recursive: true })
     writeFileSync(
       path.join(instancesDir, 'default', 'plugins.json'),
-      JSON.stringify({ entries: [{ id: 'builtin:market', name: 'builtin:market', config: { registry: 'https://registry.npmmirror.com' } }] }),
+      `{
+        // JSON5 comments supported
+        entries: [{
+          id: 'builtin:market',
+          name: 'builtin:market',
+          config: {
+            registry: 'https://registry.npmmirror.com',
+            githubMirrors: ['https://gh-proxy.com'],
+          },
+        }],
+      }`,
     )
     expect(managerRegistries(instancesDir, ['default'])).toBeDefined()
+    expect(managerGithubMirrors(instancesDir, ['default'])).toEqual(['https://gh-proxy.com/'])
   })
 })

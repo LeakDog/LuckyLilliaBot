@@ -16,7 +16,7 @@ import { isSupervised, parentPidOf, RESTART_EXIT_CODE } from '../restart'
 import { createManagerApi, type GatewayLock, type GatewayState } from './api'
 import { splitArgs } from './args'
 import { GatewayAuth } from './auth'
-import { consumeResumeInstances, createCoreUpdateHandler, managerRegistries, saveResumeInstances } from './coreUpdateHandler'
+import { consumeResumeInstances, createCoreUpdateHandler, createManagerFetch, managerGithubMirrors, managerRegistries, saveResumeInstances } from './coreUpdateHandler'
 import { Gateway } from './gateway'
 import { InstanceProcess, type InstanceStatus } from './instance'
 import { PackageCoordinator } from './packageCoordinator'
@@ -165,14 +165,19 @@ async function main() {
     // The desktop app waits 35 seconds before it kills the whole tree
     await Promise.allSettled([...instances.values()].map(child => child.stop(25_000)))
     await gateway.close().catch(() => {})
+    outbound.close()
     release()
     process.exit(code)
   }
 
+  const preferredInstances = () => [target, registry.defaultInstance()].filter((x): x is string => Boolean(x))
+  const outbound = createManagerFetch(registry.instancesDir, preferredInstances)
   const installDir = installDirOf(import.meta.dirname)
   const updater = new CoreUpdater({
     installDir,
-    registry: () => managerRegistries(registry.instancesDir, [target, registry.defaultInstance()].filter((x): x is string => Boolean(x))),
+    registry: () => managerRegistries(registry.instancesDir, preferredInstances(), outbound.fetch),
+    githubMirrors: () => managerGithubMirrors(registry.instancesDir, preferredInstances()),
+    fetch: outbound.fetch,
     blocker: () => updateBlocker(installDir, {
       supervised: isSupervised(),
       ignoreInstances: managedRunningNames(),

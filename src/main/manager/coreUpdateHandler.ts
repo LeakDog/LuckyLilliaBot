@@ -1,33 +1,95 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
+import JSON5 from 'json5'
+import { ProxyAgent } from 'undici'
 import { isValidInstanceName } from '@/common/instanceName'
 import { CoreUpdateError, type CoreUpdater } from '../coreUpdate'
-import { Registries } from '@/plugin/internal/tool/market/registry'
-import { MarketSchema, registriesOf, type MarketSettings } from '@/plugin/internal/tool/market/settings'
+import { DEFAULT_GITHUB_MIRRORS } from '@/plugin/internal/tool/market/github-source'
+import { Registries, type Fetch } from '@/plugin/internal/tool/market/registry'
+import { MarketSchema, marketSettings, registriesOf, type MarketSettings } from '@/plugin/internal/tool/market/settings'
+import { proxySettings, proxyUrlProblem, type ProxySettings } from '@/plugin/internal/service/proxy/settings'
 import { json, readBody } from './gateway'
 
 const RESUME_FILE = 'resume-instances.json'
 
-/** Reads custom npm registries configured on `builtin:market` in the selected or default instance, if any */
-export function managerRegistries(instancesDir: string, preferred: string[]): Registries {
+interface ParsedPluginsFile {
+  entries?: Array<{ id?: string; name?: string; disabled?: boolean; config?: unknown }>
+}
+
+function readPluginsEntries(instancesDir: string, preferred: string[]) {
+  const result: Array<NonNullable<ParsedPluginsFile['entries']>[number]> = []
   for (const name of [...new Set(preferred)]) {
     const file = path.join(instancesDir, name, 'plugins.json')
     if (!existsSync(file)) continue
     try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
-        entries?: Array<{ id?: string; name?: string; config?: MarketSettings }>
-      }
-      const entry = parsed?.entries?.find(item => item?.id === 'builtin:market' || item?.name === 'builtin:market')
-      if (entry?.config) {
-        const settings = new MarketSchema(entry.config)
-        return new Registries(registriesOf(settings))
-      }
+      const parsed = JSON5.parse(readFileSync(file, 'utf8')) as ParsedPluginsFile
+      if (Array.isArray(parsed?.entries)) return parsed.entries
     } catch {
       // Ignore invalid JSON and try next instance or defaults
     }
   }
-  return new Registries(registriesOf(new MarketSchema(undefined)))
+  return result
+}
+
+/** Reads `builtin:market` settings configured in the selected or default instance, normalized with defaults */
+export function managerMarketSettings(instancesDir: string, preferred: string[]): MarketSettings {
+  const entries = readPluginsEntries(instancesDir, preferred)
+  const entry = entries.find(item => item?.id === 'builtin:market' || item?.name === 'builtin:market')
+  if (entry?.config && typeof entry.config === 'object') {
+    try {
+      const raw = entry.config as MarketSettings
+      return new MarketSchema(marketSettings.normalize?.(raw) ?? raw)
+    } catch {
+      // Fall back to default schema values
+    }
+  }
+  return new MarketSchema(undefined)
+}
+
+/** Reads configured `githubMirrors` on `builtin:market` in the selected or default instance */
+export function managerGithubMirrors(instancesDir: string, preferred: string[]): readonly string[] {
+  return managerMarketSettings(instancesDir, preferred).githubMirrors ?? DEFAULT_GITHUB_MIRRORS
+}
+
+/** Builds a fetch function honoring `builtin:proxy` if enabled in the selected or default instance */
+export function createManagerFetch(instancesDir: string, preferred: () => string[]): { fetch: Fetch; close(): void } {
+  const agents = new Map<string, ProxyAgent>()
+  const proxyAddress = (): string => {
+    const entries = readPluginsEntries(instancesDir, preferred())
+    const entry = entries.find(item => item?.id === 'builtin:proxy' || item?.name === 'builtin:proxy')
+    if (!entry || entry.disabled || !entry.config || typeof entry.config !== 'object') return ''
+    const normalized = proxySettings.normalize?.(entry.config as ProxySettings) ?? (entry.config as ProxySettings)
+    const addr = normalized.proxyAgent ?? ''
+    if (!addr || proxyUrlProblem(addr)) return ''
+    try {
+      const parsed = new URL(addr)
+      if (!parsed.hostname) return ''
+      decodeURIComponent(parsed.username)
+      decodeURIComponent(parsed.password)
+      return addr
+    } catch {
+      return ''
+    }
+  }
+  return {
+    fetch: (url, init) => {
+      const address = proxyAddress()
+      if (!address) return globalThis.fetch(url, init)
+      let agent = agents.get(address)
+      if (!agent) agents.set(address, agent = new ProxyAgent(address))
+      return globalThis.fetch(url, { ...init, dispatcher: agent } as RequestInit)
+    },
+    close() {
+      for (const agent of agents.values()) agent.close().catch(() => {})
+      agents.clear()
+    },
+  }
+}
+
+/** Reads custom npm registries configured on `builtin:market` in the selected or default instance, if any */
+export function managerRegistries(instancesDir: string, preferred: string[], fetch?: Fetch): Registries {
+  return new Registries(registriesOf(managerMarketSettings(instancesDir, preferred)), fetch)
 }
 
 /** Saves the instances running before a core-update restart so the new manager brings them right back */

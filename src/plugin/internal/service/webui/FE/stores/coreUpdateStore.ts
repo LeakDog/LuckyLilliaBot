@@ -40,7 +40,7 @@ const RESTART_POLL = 2000
 /** How long to wait for the new version to answer before asking for a manual reload */
 const RESTART_TIMEOUT = 3 * 60_000
 
-export const releasePageUrl = (version: string) => `https://github.com/LLOneBot/LuckyLilliaBot/releases/tag/v${version}`
+export const releasePageUrl = (version: string) => `https://github.com/LuckyLilliaDev/LuckyLilliaBot/releases/tag/v${version}`
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
 

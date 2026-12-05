@@ -41,7 +41,7 @@ const AboutPage: React.FC = () => (
       <p className="text-theme-secondary mb-6">一种聊天机器人框架</p>
       <div className="flex items-center justify-center gap-4">
         <a
-          href="https://github.com/LLOneBot/LuckyLilliaBot"
+          href="https://github.com/LuckyLilliaDev/LuckyLilliaBot"
           target="_blank"
           rel="noopener noreferrer"
           className="px-6 py-2.5 bg-gray-800 dark:bg-neutral-700 text-white rounded-xl hover:bg-gray-900 dark:hover:bg-neutral-600 transition-colors flex items-center gap-2"
