@@ -1,3 +1,13 @@
+V9.0.12
+更新时间 2026-12-05
+
+* 破坏性改动：Satori 的 NTQQ platform 改为 ntqq，adapter 及扩展元素、属性前缀统一为 luckylillia-<platform>，不再兼容旧格式，客户端需迁移
+* 插件市场在线安装的新插件及其依赖会自动信任并启用，本地上传和扫描完成后统一引导确认启用
+* 核心更新支持通过 GitHub 镜像与实例代理拉取更新日志，新增本地持久化缓存和后台预取
+* QQ 官方机器人 bot.internal 划分为 group / guild 分组，插件 SDK 新增 NTQQ 原生能力分组类型
+* 同步并优化插件开发文档
+
+=================
 V9.0.11
 更新时间 2026-12-02
 
@@ -5,7 +15,6 @@ V9.0.11
 * Satori 支持用 /v1/internal/<分组>/<方法> 调用账号的原生接口
 * 插件可以用 ctx.satori.internal() 给 Satori 添加内部接口
 * Satori 不再内置 /v1/internal/onebot11，需要时安装「Satori OneBot 11 扩展」插件
-* 破坏性改动：Satori 的 NTQQ platform 改为 ntqq，adapter 及扩展元素、属性前缀统一为 luckylillia-<platform>，不再兼容旧格式，客户端需迁移
 
 =================
 V9.0.10
