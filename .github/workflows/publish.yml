@@ -69,7 +69,9 @@ jobs:
           mkdir -p bin/llbot
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* bin/llbot/
-          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-win-x64.exe -O LuckyLillia.exe
+          RAND_BIN="c$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8).exe"
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-win-x64.exe -O "bin/$RAND_BIN"
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-win.cmd -O LuckyLillia.cmd
           zip -r ../LuckyLillia-CLI-win-x64.zip ./*
 
       - name: Compress for Windows Desktop
@@ -83,7 +85,7 @@ jobs:
           wget https://github.com/LuckyLilliaDev/LuckyLillia.Desktop/releases/latest/download/lucky-lillia-desktop-win-x64.zip
           unzip lucky-lillia-desktop-win-x64.zip
           rm lucky-lillia-desktop-win-x64.zip
-          mv lucky-lillia-desktop.exe LuckyLillia.exe
+          if [ -f lucky-lillia-desktop.exe ]; then mv lucky-lillia-desktop.exe LuckyLillia.exe; fi
           zip -r ../LuckyLillia-Desktop-win-x64.zip ./*
 
       - name: Compress for Linux CLI x64
@@ -94,13 +96,14 @@ jobs:
           mkdir -p bin/llbot
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-x64 -O LuckyLillia
-          chmod +x LuckyLillia
-          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-linux.sh -O start.sh
-          chmod +x start.sh
+          RAND_BIN="c$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-x64 -O "bin/$RAND_BIN"
+          chmod +x "bin/$RAND_BIN"
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-linux.sh -O LuckyLillia.sh
+          chmod +x LuckyLillia.sh
           zip -r ../LuckyLillia-CLI-linux-x64.zip ./*
-          # start.sh and the launcher must stay executable once unpacked
-          zipinfo ../LuckyLillia-CLI-linux-x64.zip start.sh LuckyLillia | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "start.sh or LuckyLillia missing"; bad = 1 }; exit bad }'
+          # LuckyLillia.sh and the launcher binary in bin/ must stay executable once unpacked
+          zipinfo ../LuckyLillia-CLI-linux-x64.zip LuckyLillia.sh "bin/$RAND_BIN" | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "LuckyLillia.sh or CLI binary missing"; bad = 1 }; exit bad }'
 
       - name: Compress for Linux CLI arm64
         if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'linux-arm64' || startsWith(github.ref, 'refs/tags/') }}
@@ -110,13 +113,14 @@ jobs:
           mkdir -p bin/llbot
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-arm64 -O LuckyLillia
-          chmod +x LuckyLillia
-          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-linux.sh -O start.sh
-          chmod +x start.sh
+          RAND_BIN="c$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-linux-arm64 -O "bin/$RAND_BIN"
+          chmod +x "bin/$RAND_BIN"
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-linux.sh -O LuckyLillia.sh
+          chmod +x LuckyLillia.sh
           zip -r ../LuckyLillia-CLI-linux-arm64.zip ./*
-          # start.sh and the launcher must stay executable once unpacked
-          zipinfo ../LuckyLillia-CLI-linux-arm64.zip start.sh LuckyLillia | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "start.sh or LuckyLillia missing"; bad = 1 }; exit bad }'
+          # LuckyLillia.sh and the launcher binary in bin/ must stay executable once unpacked
+          zipinfo ../LuckyLillia-CLI-linux-arm64.zip LuckyLillia.sh "bin/$RAND_BIN" | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "LuckyLillia.sh or CLI binary missing"; bad = 1 }; exit bad }'
 
       - name: Compress for macOS CLI arm64
         if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-arm64' || startsWith(github.ref, 'refs/tags/') }}
@@ -124,15 +128,16 @@ jobs:
           mkdir luckylillia-cli-macos-arm64
           cd luckylillia-cli-macos-arm64
           mkdir -p bin/llbot
-          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-mac.sh -O start.sh
-          chmod +x start.sh
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/start-mac.sh -O LuckyLillia.sh
+          chmod +x LuckyLillia.sh
           cp ../dist/更新日志.txt ./
           cp -r ../dist/* ./bin/llbot/
-          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-macos-arm64 -O LuckyLillia
-          chmod +x LuckyLillia
+          RAND_BIN="c$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
+          wget https://github.com/LuckyLilliaDev/LuckyLillia.CLI/releases/latest/download/LuckyLillia-macos-arm64 -O "bin/$RAND_BIN"
+          chmod +x "bin/$RAND_BIN"
           tar -cJvf ../LuckyLillia-CLI-macos-arm64.tar.xz ./*
-          # start.sh (removes the quarantine flag) and the launcher must stay executable once unpacked
-          tar -tvJf ../LuckyLillia-CLI-macos-arm64.tar.xz ./start.sh ./LuckyLillia | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "start.sh or LuckyLillia missing"; bad = 1 }; exit bad }'
+          # LuckyLillia.sh (removes the quarantine flag) and the launcher binary in bin/ must stay executable once unpacked
+          tar -tvJf ../LuckyLillia-CLI-macos-arm64.tar.xz ./LuckyLillia.sh "./bin/$RAND_BIN" | awk '$1 !~ /^-rwx/ { print "not executable: " $NF; bad = 1 } END { if (NR != 2) { print "LuckyLillia.sh or CLI binary missing"; bad = 1 }; exit bad }'
 
       - name: Compress for macOS Desktop arm64
         if: ${{ github.event.inputs.target == 'all' || github.event.inputs.target == 'macos-desktop-arm64' || startsWith(github.ref, 'refs/tags/') }}
@@ -227,7 +232,7 @@ jobs:
         id: changelog
         run: |
           # 取第一个分段
-          content="$(awk 'BEGIN{RS="=================";ORS=""} NR==1{print}' doc/更新日志.txt)"
+          content="$(awk 'BEGIN{RS="=================";ORS=""} NR==1{print}' docs/更新日志.txt)"
           # 去掉前两行
           body="$(echo "$content" | tail -n +3)"
           # 去除前后空白
